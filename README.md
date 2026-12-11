@@ -16,7 +16,9 @@ leaving an open box merge at a gateway dot on its border, labelled with how they
 Hover for one line about any box. Drag boxes wherever you like; Atlas remembers where you put them.
 
 **See the database.** The datastore holds the real tables: columns, primary and foreign keys, and arrows from
-the code that uses each table. Reads Drizzle, JPA `@Entity`, SQL `CREATE TABLE` and Prisma.
+the code that uses each table. Reads Drizzle, JPA `@Entity`, SQL `CREATE TABLE`, Prisma, and Rails (`db/schema.rb`,
+`db/structure.sql`, annotate comments or the migrations, with each ActiveRecord model joined to its table). A Rails app
+with more than one database can put each database in its own box.
 
 ![Database box with tables and foreign keys](docs/tables.png)
 
@@ -51,7 +53,7 @@ Claude artifact (`/atlas` does this for you); anywhere else, "Copy for Claude Co
 /plugin install atlas@atlas
 ```
 
-Then run `/atlas` in any repo (JS/TS, Java/Kotlin, Python, Salesforce Apex and LWC). Run it again later to refresh the map and history.
+Then run `/atlas` in any repo (JS/TS, Java/Kotlin, Python, Ruby and Rails, Salesforce Apex and LWC). Run it again later to refresh the map and history.
 
 Installing the plugin also turns on the Claude row. Start a new session afterwards, because hooks load when a
 session starts. From then on, each turn that changes code in a repo with an atlas (`.atlas/model.json`) is
@@ -89,6 +91,10 @@ Neither is pushed, and your branch, staged files and stash are never touched. To
 - `skills/atlas/build.mjs` adds the **facts**. It places every file, reads imports, finds tables and
   outside services, reads the last 100 commits, and writes `atlas.html` (the page), `index.json`
   (file → box), `diffs.json` (loaded only when you open a diff) and `source.json` (the code *Ask Claude* reads).
+- `skills/atlas/ruby.mjs` reads Ruby, which has few import lines because Rails loads a class when code first names
+  it. The arrows come from the constant names, resolved the way Ruby resolves them. Rails conventions add more
+  arrows: associations, routes to controllers, controllers to their templates, partials, ViewComponent templates
+  and Stimulus controllers.
 - `skills/atlas/viewer.html` is the page: ELK.js layout, hand-drawn bundled arrows, no framework.
 
 ```

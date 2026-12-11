@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { makeRuby, RUBY_EXTS, RUBY_DECL, rubyComment } from "./ruby.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -20,8 +21,8 @@ const repo = path.resolve(modelDir, (model.repo || "..").replace(/^~/, process.e
 const outArg = args.indexOf("--out");
 const out = outArg > -1 ? path.resolve(args[outArg + 1]) : path.join(modelDir, "atlas.html");
 
-const globRe = (g) => new RegExp("^" + g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/?/g, "\u0000").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\u0000/g, ".*") + "$");
-const LANG = { ".ts": "js", ".tsx": "js", ".mts": "js", ".cts": "js", ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".java": "jvm", ".kt": "jvm", ".cls": "jvm", ".trigger": "jvm", ".py": "py" };
+const globRe = (g) => new RegExp("^" + g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\//g, "\u0001").replace(/\*\*/g, "\u0000").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\u0001/g, "(?:.*/)?").replace(/\u0000/g, ".*") + "$"); // "**/" is any number of whole folders
+const LANG = { ".ts": "js", ".tsx": "js", ".mts": "js", ".cts": "js", ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".gjs": "js", ".gts": "js", ".java": "jvm", ".kt": "jvm", ".cls": "jvm", ".trigger": "jvm", ".py": "py", ...Object.fromEntries(RUBY_EXTS.map((x) => [x, "rb"])) };
 // Salesforce Apex reads like Java. .cls is also LaTeX's class file, so Apex only counts inside classes/ (and triggers/).
 const APEX_DIR = { ".cls": "classes", ".trigger": "triggers" };
 const isApex = (f) => { const d = APEX_DIR[path.extname(f)]; return !!d && f.split("/").slice(0, -1).includes(d); };
@@ -42,6 +43,8 @@ const files = [];
 const fileSet = new Set(files);
 const src = new Map(files.map((f) => [f, fs.readFileSync(path.join(repo, f), "utf8")]));
 const langOf = (f) => (APEX_DIR[path.extname(f)] && !isApex(f) ? undefined : LANG[path.extname(f)]);
+// Ruby: constants, requires, associations, routes, templates and ActiveRecord tables (see ruby.mjs).
+const rb = files.some((f) => langOf(f) === "rb") || fs.existsSync(path.join(repo, "Gemfile")) ? makeRuby({ repo, files, src, isRuby: (f) => langOf(f) === "rb", skip: SKIP, exclude }) : null;
 
 // 2. Nodes from the model tree; leaf groups own files by glob (first match in tree order wins)
 const nodes = new Map();
@@ -163,7 +166,7 @@ function pyImports(f, text) {
   }
   return { local: [...local].filter((x) => x !== f), external };
 }
-const importsOf = { js: jsImports, jvm: jvmImports, py: pyImports };
+const importsOf = { js: jsImports, jvm: jvmImports, py: pyImports, rb: (f, text) => (rb ? rb.imports(f, text) : { local: [], external: [] }) };
 
 // 3b. Tables: read from Drizzle (pgTable/mysqlTable/sqliteTable), JPA @Entity classes, SQL CREATE TABLE and Prisma models.
 // Each table: { name, columns: [{ n, t, k: "pk"|"fk"|"" }], refs: [table], file, sym (the code name that points at it) }.
@@ -187,8 +190,14 @@ function block(text, open) { // the text between the bracket at `open` and its m
   for (let i = open; i < text.length; i++) { if ("({[".includes(text[i])) d++; if (")}]".includes(text[i]) && --d === 0) return text.slice(open + 1, i); }
   return "";
 }
+// Tables are keyed by name, or "<db>.<name>" for a database other than the primary one (Rails: db/<db>_schema.rb).
 const tables = new Map();
-const addTable = (t) => { if (!tables.has(t.name)) tables.set(t.name, t); else { const o = tables.get(t.name); for (const c of t.columns) if (!o.columns.some((x) => x.n === c.n)) o.columns.push(c); o.refs.push(...t.refs); } };
+const tkey = (db, name) => (db && db !== "primary" ? `${db}.${name}` : name);
+const addTable = (t) => {
+  const k = tkey(t.db, t.name);
+  if (!tables.has(k)) tables.set(k, { ...t, key: k });
+  else { const o = tables.get(k); for (const c of t.columns) { const x = o.columns.find((y) => y.n === c.n); if (!x) o.columns.push(c); else if (!x.k && c.k) x.k = c.k; } o.refs.push(...t.refs); }
+};
 for (const f of files) {
   const text = src.get(f);
   if (langOf(f) === "js") for (const m of text.matchAll(/export\s+const\s+(\w+)\s*=\s*(?:pg|mysql|sqlite)Table\(\s*["'`](\w+)["'`]\s*,\s*\{/g)) {
@@ -235,18 +244,31 @@ const schemaFiles = [];
     if (e.isDirectory()) walk(rel); else if (/\.(sql|prisma)$/.test(e.name)) schemaFiles.push(rel);
   }
 })("");
+// Rails keeps its SQL dump in db/structure.sql (db/<name>_structure.sql for other databases): read it even when the
+// model keeps db/ off the map.
+try { for (const e of fs.readdirSync(path.join(repo, "db"))) if (/^(\w+_)?structure\.sql$/.test(e) && !schemaFiles.includes(`db/${e}`)) schemaFiles.push(`db/${e}`); } catch {}
+const sqlDb = (f) => (rb && f.match(/(?:^|\/)db\/(\w+)_structure\.sql$/) || [])[1]; // Rails: db/<name>_structure.sql
+const sqlFks = [];
 for (const f of schemaFiles.sort()) {
   const text = fs.readFileSync(path.join(repo, f), "utf8");
   if (f.endsWith(".sql")) for (const m of text.matchAll(/create\s+table\s+(?:if\s+not\s+exists\s+)?(?:["`]?\w+["`]?\.)?["`]?(\w+)["`]?\s*\(/gi)) {
     const cols = [], refs = [];
-    for (const part of topLevel(block(text, m.index + m[0].length - 1))) {
+    for (const raw of topLevel(block(text, m.index + m[0].length - 1))) {
+      const part = raw.replace(/--[^\n]*/g, "").trim(); // SQL comments
       const r = part.match(/references\s+(?:["`]?\w+["`]?\.)?["`]?(\w+)/i); if (r) refs.push(r[1]);
-      if (/^(constraint|primary\s+key|foreign\s+key|unique|check|exclude)\b/i.test(part)) continue;
-      const c = part.match(/^["`]?(\w+)["`]?\s+([\w]+(?:\s*\([^)]*\))?)/); if (!c) continue;
-      cols.push({ n: c[1], t: c[2].toLowerCase(), k: /primary\s+key/i.test(part) ? "pk" : r ? "fk" : "" });
+      if (/^(constraint|primary\s+key|foreign\s+key|unique|check|exclude|key|index|fulltext|spatial)\b/i.test(part)) continue; // MySQL: KEY `idx` (…)
+      const c = part.match(/^["`]?(\w+)["`]?\s+([\s\S]+)$/); if (!c) continue;
+      // the type runs up to the first constraint word: "character varying(255) NOT NULL" -> "character varying(255)"
+      const type = c[2].replace(/\s+(?:not\s+null|null|default|primary\s+key|references|constraint|unique|check|generated|collate|auto_increment|autoincrement|identity)\b[\s\S]*$/i, "").replace(/\s+/g, " ").trim();
+      cols.push({ n: c[1], t: type.toLowerCase(), k: /primary\s+key/i.test(part) ? "pk" : r ? "fk" : "" });
     }
-    addTable({ name: m[1], columns: cols, refs, file: f, sql: true });
+    addTable({ name: m[1], columns: cols, refs, file: f, sql: true, db: sqlDb(f) });
   }
+  // foreign keys added after the table, as pg_dump writes them: ALTER TABLE ONLY public.a ADD CONSTRAINT … FOREIGN KEY (b_id) REFERENCES public.b(id)
+  if (f.endsWith(".sql")) for (const m of text.matchAll(/alter\s+table\s+(?:only\s+)?(?:if\s+exists\s+)?(?:["`]?\w+["`]?\.)?["`]?(\w+)["`]?\s+add\s+(?:constraint\s+["`]?\w+["`]?\s+)?foreign\s+key\s*\(\s*["`]?(\w+)["`]?[^)]*\)\s*references\s+(?:["`]?\w+["`]?\.)?["`]?(\w+)/gi))
+    sqlFks.push({ table: tkey(sqlDb(f), m[1]), column: m[2], to: m[3] });
+  if (f.endsWith(".sql")) for (const m of text.matchAll(/alter\s+table\s+(?:only\s+)?(?:if\s+exists\s+)?(?:["`]?\w+["`]?\.)?["`]?(\w+)["`]?\s+add\s+(?:constraint\s+["`]?\w+["`]?\s+)?primary\s+key\s*\(([^)]*)\)/gi))
+    for (const col of m[2].split(",")) sqlFks.push({ table: tkey(sqlDb(f), m[1]), column: col.trim().replace(/["`]/g, ""), pk: true });
   if (f.endsWith(".prisma")) for (const m of text.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm)) {
     const cols = [], refs = [];
     for (const line of m[2].split("\n")) {
@@ -258,17 +280,54 @@ for (const f of schemaFiles.sort()) {
     addTable({ name: (m[2].match(/@@map\("(\w+)"\)/) || [])[1] || m[1], columns: cols, refs, file: f, sym: m[1] });
   }
 }
-// refs can name a table, a Drizzle variable or a JPA/Prisma class: normalise to table names
-const bySym = new Map([...tables.values()].filter((t) => t.sym).map((t) => [t.sym, t.name]));
-for (const t of tables.values()) t.refs = [...new Set(t.refs.map((r) => (tables.has(r) ? r : bySym.get(r))).filter((r) => r && r !== t.name))];
+for (const k of sqlFks) {
+  const t = tables.get(k.table); if (!t) continue;
+  if (k.pk) { const c = t.columns.find((x) => x.n === k.column); if (c) c.k = "pk"; continue; }
+  t.refs.push(k.to); const c = t.columns.find((x) => x.n === k.column); if (c && c.k !== "pk") c.k = "fk";
+}
+// Ruby: schema.rb dumps, annotate comments, or the migrations; then each ActiveRecord model is matched to its table,
+// and belongs_to adds the foreign keys a schema without constraints leaves out.
+const modelTables = new Map(); // model file -> [table key]
+if (rb) {
+  for (const t of rb.tables(tables.size > 0)) addTable(t);
+  const models = rb.models();
+  // the first of a model's table names that exists, in its own database, else in the primary one
+  const keyOf = (db, names) => { for (const nm of names) { if (tables.has(tkey(db, nm))) return tkey(db, nm); if (tables.has(nm)) return nm; } return null; };
+  for (const m of models.list) {
+    const k = keyOf(m.db, m.tables); if (!k) continue;
+    (modelTables.get(m.file) || modelTables.set(m.file, []).get(m.file)).push(k);
+    const t = tables.get(k);
+    for (const a of m.assocs) {
+      const to = keyOf(models.dbOf(a.cls), models.tablesOf(a.cls)); if (!to || to === k) continue;
+      t.refs.push({ key: to }); // already a key: do not look it up again in this table's database
+      const c = t.columns.find((x) => x.n === a.column); if (c && !c.k) c.k = "fk";
+    }
+    for (const h of m.habtm || []) { // a join table points at both tables
+      const j = tables.get(keyOf(m.db, [h.join])); if (!j) continue;
+      for (const e of h.ends) {
+        const to = keyOf(models.dbOf(e.cls), models.tablesOf(e.cls)); if (!to) continue;
+        j.refs.push({ key: to });
+        const c = j.columns.find((x) => x.n === e.column); if (c && !c.k) c.k = "fk";
+      }
+    }
+  }
+}
+// refs can name a table, a Drizzle variable or a JPA/Prisma class: normalise to table keys
+const bySym = new Map([...tables.values()].filter((t) => t.sym).map((t) => [t.sym, t.key]));
+for (const t of tables.values()) t.refs = [...new Set(t.refs.map((r) => (typeof r === "object" ? r.key : tables.has(tkey(t.db, r)) ? tkey(t.db, r) : tables.has(r) ? r : bySym.get(r))).filter((r) => r && r !== t.key))];
+// a table name in SQL text: the primary database's table, else the only database that has one by that name
+const byTableName = new Map();
+for (const t of tables.values()) (byTableName.get(t.name) || byTableName.set(t.name, []).get(t.name)).push(t.key);
+const tableByName = (name) => (tables.has(name) ? name : byTableName.get(name)?.length === 1 ? byTableName.get(name)[0] : null);
 
 // 4. A file's own summary: its opening comment or docstring, first sentence.
 function summaryOf(f, text) {
-  let body = text.replace(/^\s*(["']use (client|server)["'];?\s*)/, "");
+  let s = "";
+  if (langOf(f) === "rb") s = rubyComment(f, text);
+  let body = langOf(f) === "rb" ? "" : text.replace(/^\s*(["']use (client|server)["'];?\s*)/, "");
   if (langOf(f) === "js") body = body.replace(/^\s*import[\s\S]*?from\s*["'][^"']+["'];?|^\s*import\s*["'][^"']+["'];?/gm, "");
   else body = body.replace(/^\s*(package|import|from)\s[^\n]*$/gm, "").replace(/^#![^\n]*$/m, "");
   body = body.replace(/^\s*(@\w+(\([^)]*\))?\s*)+(?=\/\*)/, "").trimStart();
-  let s = "";
   const m = body.match(/^(?:\/\*\*?([\s\S]*?)\*\/|((?:\/\/[^\n]*\n?)+)|"""([\s\S]*?)"""|'''([\s\S]*?)'''|((?:#[^\n]*\n?)+))/);
   if (m) s = (m[1] || m[2] || m[3] || m[4] || m[5]).split("\n").map((l) => l.trim().replace(/^(\/\/+|\*|#+)\s?/, "")).filter((l) => !l.startsWith("@")).join(" ").replace(/\s+/g, " ").trim();
   if (/^(copyright|license|spdx)/i.test(s)) s = "";
@@ -279,6 +338,7 @@ function summaryOf(f, text) {
     const route = "/" + f.slice(4).replace(/(^|\/)(page|route|layout)\.tsx?$/, "").replace(/\.(tsx?|mts)$/, "");
     if (/page\.tsx$/.test(f)) s = `Page at ${route}`; else if (/route\.tsx?$/.test(f)) s = `Route ${route}`;
   }
+  if (!s && langOf(f) === "rb" && rb) s = rb.fallback(f, text, (modelTables.get(f) || []).map((k) => tables.get(k).name).join(", "));
   return s;
 }
 
@@ -295,8 +355,9 @@ const labelFor = (from, to) => { for (const r of model.labels || []) if (globRe(
 const usedExternal = new Set();
 for (const f of files) {
   if (!owner.has(f)) continue;
-  const text = src.get(f), { local, external } = importsOf[langOf(f)](f, text);
-  for (const r of local) if (owner.has(r)) addEdge(fid(f), fid(r), labelFor(f, r));
+  // an extension the model adds that no reader knows is on the map without import arrows
+  const text = src.get(f), { local, external, labels } = importsOf[langOf(f)] ? importsOf[langOf(f)](f, text) : { local: [], external: [] };
+  for (const r of local) if (owner.has(r)) addEdge(fid(f), fid(r), labels?.get(r) || labelFor(f, r)); // a convention's label (routes, renders) wins
   for (const x of externals) {
     const d = x.detect;
     const byPkg_ = (d.packages || []).some((p) => external.some((k) => globRe(p).test(k)));
@@ -313,7 +374,7 @@ for (const f of files) {
 // Code -> table: Drizzle tables imported by name, Supabase .from("t"), JPA repositories and entities.
 const tid = (name) => "t:" + name;
 const drizzleFiles = new Set([...tables.values()].filter((t) => t.symRefs).map((t) => t.file));
-const repoOf = new Map([...tables.values()].filter((t) => t.entity).map((t) => [t.sym + "Repository", t.name]));
+const repoOf = new Map([...tables.values()].filter((t) => t.entity).map((t) => [t.sym + "Repository", t.key]));
 for (const f of files) {
   if (!owner.has(f) || !tables.size) continue;
   const text = src.get(f);
@@ -323,11 +384,15 @@ for (const f of files) {
       if (!hit || !drizzleFiles.has(hit)) continue;
       for (const nm of m[1].split(",").map((x) => x.trim().split(/\s+as\s+/)[0].replace(/^type\s+/, ""))) if (bySym.has(nm) && tables.get(bySym.get(nm)).file === hit) addEdge(fid(f), tid(bySym.get(nm)), "SQL");
     }
-    for (const m of text.matchAll(/\.from\(\s*["'](\w+)["']\s*\)/g)) if (tables.has(m[1])) addEdge(fid(f), tid(m[1]), "SQL");
+    for (const m of text.matchAll(/\.from\(\s*["'](\w+)["']\s*\)/g)) { const k = tableByName(m[1]); if (k) addEdge(fid(f), tid(k), "SQL"); }
   }
   if (langOf(f) === "jvm") {
-    for (const t of tables.values()) if (t.entity && t.file === f) addEdge(fid(f), tid(t.name), "maps");
+    for (const t of tables.values()) if (t.entity && t.file === f) addEdge(fid(f), tid(t.key), "maps");
     for (const [r, name] of repoOf) if (new RegExp(`\\b${r}\\b`).test(text) && tables.get(name).file !== f) addEdge(fid(f), tid(name), "JPA");
+  }
+  if (langOf(f) === "rb") { // a model maps its table; SQL in strings and heredocs reads tables by name
+    for (const k of modelTables.get(f) || []) addEdge(fid(f), tid(k), "maps");
+    for (const k of rb.sqlTables(f, text, tableByName)) addEdge(fid(f), tid(k), "SQL");
   }
 }
 const refOf = (r) => (nodes.has(r) ? r : fileSet.has(r) ? fid(r) : null);
@@ -355,22 +420,31 @@ for (const [g, list] of byGroup) {
   }
   if (pre) nodes.get(g).paths = [pre];
 }
+// Each table goes to a datastore. "tables": true takes any table; a list takes the tables of those databases
+// ("reporting") or schema files (globs), for an app with more than one database.
 if (tables.size) {
   const stores = [...nodes.values()].filter((n) => n.kind === "datastore");
-  const store = stores.find((n) => model.tables === n.id) || stores.find((n) => (findModel(n.id) || {}).tables) || stores[0];
-  if (!store) warnings.push(`${tables.size} tables found but the model has no datastore to put them in`);
+  const want = (n) => (findModel(n.id) || {}).tables;
+  const fallback = stores.find((n) => model.tables === n.id) || stores.find((n) => want(n) === true) || stores.find((n) => want(n)) || stores[0];
+  const storeOf = (t) => stores.find((n) => { const w = want(n); return w && w !== true && [].concat(w).some((x) => x === (t.db || "primary") || globRe(x).test(t.file)); }) || fallback;
+  if (!fallback) warnings.push(`${tables.size} tables found but the model has no datastore to put them in`);
   else {
-    const own = [...nodes.values()].filter((n) => n.parent === store.id && n.kind === "file");
-    if (own.length) {
-      const cid = store.id + "-code";
-      nodes.set(cid, { id: cid, parent: store.id, name: "Schema code", summary: "Table definitions and the database client", kind: "group", depth: store.depth + 1, paths: store.paths });
-      for (const n of own) { n.parent = cid; n.depth++; }
+    const placedIn = new Map(); // store id -> its tables
+    for (const t of tables.values()) { const s = storeOf(t); (placedIn.get(s.id) || placedIn.set(s.id, []).get(s.id)).push(t); }
+    for (const [id, list] of placedIn) {
+      const store = nodes.get(id);
+      const own = [...nodes.values()].filter((n) => n.parent === store.id && n.kind === "file");
+      if (own.length) {
+        const cid = store.id + "-code";
+        nodes.set(cid, { id: cid, parent: store.id, name: "Schema code", summary: "Table definitions and the database client", kind: "group", depth: store.depth + 1, paths: store.paths });
+        for (const n of own) { n.parent = cid; n.depth++; }
+      }
+      for (const t of list) {
+        nodes.set(tid(t.key), { id: tid(t.key), parent: store.id, name: t.name, summary: t.db && t.db !== "primary" ? `In the ${t.db} database` : "", kind: "table", columns: t.columns, path: t.file, depth: store.depth + 1 });
+        for (const r of t.refs) addEdge(tid(t.key), tid(r), "", 2);
+      }
+      store.tables = list.length;
     }
-    for (const t of tables.values()) {
-      nodes.set(tid(t.name), { id: tid(t.name), parent: store.id, name: t.name, summary: "", kind: "table", columns: t.columns, path: t.file, depth: store.depth + 1 });
-      for (const r of t.refs) addEdge(tid(t.name), tid(r), "", 2);
-    }
-    store.tables = tables.size;
   }
 }
 // a file that reaches named tables doesn't also need an arrow to the schema file that declares them
@@ -397,13 +471,17 @@ let history = null;
 const diffs = {};
 if (!args.includes("--no-history") && git(["rev-parse", "--git-dir"])) {
   const n = +(argVal("--commits") || 100), since = argVal("--since");
-  const log = git(["log", "--first-parent", "--diff-merges=first-parent", "-M", `-n${n}`, ...(since ? [`--since=${since}`] : []), "--format=%x1e%H%x1f%h%x1f%an%x1f%aI%x1f%s", "--numstat", "--summary"]).toString();
+  // an app in a folder of a bigger repo (a monorepo's rails/): only its commits, with paths from its own folder
+  const prefix = git(["rev-parse", "--show-prefix"])?.toString().trim() || "";
+  const REL = prefix ? ["--relative"] : [], HERE = prefix ? ["--", "."] : [];
+  const log = git(["log", "--first-parent", "--diff-merges=first-parent", "-M", `-n${n}`, ...(since ? [`--since=${since}`] : []), "--format=%x1e%H%x1f%h%x1f%an%x1f%aI%x1f%s", "--numstat", "--summary", ...REL, ...HERE]).toString();
   const placeOf = (p) => (owner.has(p) ? fid(p) : (leafRules.find((r) => r.res.some((re) => re.test(p))) || {}).id || null);
   // Fill c.files from `--numstat --summary` lines; changes outside the map only count.
   const readChanges = (c, rest) => {
     const created = new Set(), deleted = new Set();
     for (const line of rest) {
-      const m = line.match(/^ (create|delete) mode \d+ (.+)$/); if (m) (m[1] === "create" ? created : deleted).add(m[2]);
+      // --summary gives paths from the repo top even with --relative: take the app's folder off
+      const m = line.match(/^ (create|delete) mode \d+ (.+)$/); if (m) (m[1] === "create" ? created : deleted).add(prefix && m[2].startsWith(prefix) ? m[2].slice(prefix.length) : m[2]);
     }
     for (const line of rest) {
       const m = line.match(/^(\d+|-)\t(\d+|-)\t(.+)$/); if (!m) continue;
@@ -436,7 +514,7 @@ if (!args.includes("--no-history") && git(["rev-parse", "--git-dir"])) {
       .filter((r) => r && r.a && r.b && Date.parse(r.t) >= sinceT).slice(-(+(argVal("--turns") || 200)));
     for (const r of recs) {
       const ra = `refs/atlas/turns/${r.id}/a`, rb = `refs/atlas/turns/${r.id}/b`;
-      const out_ = git(["diff", "--numstat", "--summary", "-M", ra, rb]); if (out_ == null) continue;
+      const out_ = git(["diff", "--numstat", "--summary", "-M", ...REL, ra, rb, ...HERE]); if (out_ == null) continue;
       const c = { h: "t-" + r.id, sh: r.id.slice(-6), a: "Claude", d: r.t, s: r.prompt || "(no prompt)", sess: r.session, ra, rb, files: [], out: 0, edges: { add: [], del: [] } };
       Object.defineProperties(c, { base: { value: ra }, head: { value: rb }, turn: { value: true } });
       readChanges(c, out_.toString().split("\n"));
@@ -445,8 +523,11 @@ if (!args.includes("--no-history") && git(["rev-parse", "--git-dir"])) {
   }
   const all = [...commits, ...turns];
   // arrows before/after, for changed code files only, read in one batch through git cat-file
-  const want = [];
-  for (const c of all) for (const f of c.files) if (langOf(f.p)) { want.push(`${c.head}:${f.p}`, `${c.base}:${f.from || f.p}`); }
+  const want = [], wantKey = [];
+  for (const c of all) for (const f of c.files) if (langOf(f.p)) {
+    wantKey.push(`${c.head}:${f.p}`, `${c.base}:${f.from || f.p}`);
+    want.push(`${c.head}:${prefix}${f.p}`, `${c.base}:${prefix}${f.from || f.p}`); // cat-file reads paths from the top
+  }
   const blobs = new Map();
   if (want.length) {
     const buf = git(["cat-file", "--batch"], want.join("\n") + "\n");
@@ -455,7 +536,7 @@ if (!args.includes("--no-history") && git(["rev-parse", "--git-dir"])) {
       const nl = buf.indexOf(10, i), hdr = buf.slice(i, nl).toString();
       if (/ missing$/.test(hdr)) { i = nl + 1; k++; continue; }
       const size = +hdr.split(" ")[2];
-      blobs.set(want[k], buf.slice(nl + 1, nl + 1 + size).toString()); i = nl + 1 + size + 1; k++;
+      blobs.set(wantKey[k], buf.slice(nl + 1, nl + 1 + size).toString()); i = nl + 1 + size + 1; k++;
     }
   }
   const nodeOfPath = (p) => placeOf(p);
@@ -471,7 +552,7 @@ if (!args.includes("--no-history") && git(["rev-parse", "--git-dir"])) {
   let total = 0; const CAP_FILE = 30000, CAP_ALL = +(argVal("--diff-cap") || 3e6);
   if (!args.includes("--no-diffs")) for (const c of [...turns].reverse().concat([...commits].reverse())) {
     if (total > CAP_ALL || !c.files.length) continue;
-    const out_ = git(c.turn ? ["diff", "--no-color", "-U3", "-M", c.base, c.head] : ["show", "--format=", "--no-color", "-U3", "-M", "--diff-merges=first-parent", c.h]); if (!out_) continue;
+    const out_ = git(c.turn ? ["diff", "--no-color", "-U3", "-M", ...REL, c.base, c.head, ...HERE] : ["show", "--format=", "--no-color", "-U3", "-M", "--diff-merges=first-parent", ...REL, c.h, ...HERE]); if (!out_) continue;
     const onMap = new Set(c.files.map((f) => f.p)), per = {};
     for (const chunk of out_.toString().split(/^(?=diff --git )/m)) {
       const m = chunk.match(/^diff --git a\/(.+?) b\/(.+)$/m); if (!m || !onMap.has(m[2])) continue;
@@ -485,9 +566,9 @@ if (!args.includes("--no-history") && git(["rev-parse", "--git-dir"])) {
 }
 
 // 6c. Source for "Ask Claude": a side file the page loads on the first question, then sends only the code under the
-// box asked about (see ASK limits in viewer.html). Limits: files over FILE_KB go as outlines only; once the total
-// passes --source-kb (default 3072), the least-connected files go as outlines only. Secret-looking values are masked
-// here and in diffs. Off with --no-source or "source": false in the model.
+// box asked about (see ASK limits in viewer.html). Limits: files over FILE_KB go as outlines only; the most connected
+// files go in full until they fill half of --source-kb (default 3072), the rest as outlines until the total is full, and
+// what is left is only named when someone asks. Secret-looking values are masked here and in diffs. Off with --no-source or "source": false in the model.
 const SECRET_RES = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
   /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{10,}/g, /\bsk-[A-Za-z0-9_-]{20,}/g, /\bgh[pousr]_[A-Za-z0-9]{30,}/g,
@@ -495,7 +576,7 @@ const SECRET_RES = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@\/"'`]+:[^\s@\/"'`]+@/gi,
 ];
-const SECRET_KV = /((?<![a-z])(?:api[_-]?key|secret|token|passw(?:or)?d|private[_-]?key|client[_-]?secret|auth)[\w-]*["'`]?\s*[:=]\s*)(["'`])([^"'`\s]{8,})\2/gi;
+const SECRET_KV = /((?<![a-z])(?:api[_-]?key|secret|token|passw(?:or)?d|private[_-]?key|client[_-]?secret|auth)[\w-]*["'`]?\s*(?:=>|[:=])\s*)(["'`])([^"'`\s]{8,})\2/gi;
 let masked = 0;
 function redact(t) {
   for (const re of SECRET_RES) t = t.replace(re, () => (masked++, "[secret removed]"));
@@ -505,6 +586,7 @@ const DECL = {
   js: /^\s*(export\s+(default\s+)?)?(async\s+)?(function\*?|class|interface|type|enum|const|let)\s+[\w$]+|^\s*export\s+\{|^\s*(public|private|protected|static|async|get|set)?\s*[\w$]+\s*\([^)]*\)\s*[:{]/,
   jvm: /^\s*(@\w+|((public|private|protected|internal|static|final|abstract|open|data|override|suspend)\s+)*(class|interface|enum|record|object|fun|val|var|void|[A-Z][\w<>,\[\] ?]*)\s+\w+\s*[({=:<]?)/,
   py: /^\s*(async\s+)?(def|class)\s+\w+|^[A-Z_][A-Z0-9_]*\s*=/,
+  rb: RUBY_DECL,
 };
 function outline(f, text) {
   const re = DECL[langOf(f)] || DECL.js;
@@ -516,14 +598,19 @@ if (!args.includes("--no-source") && model.source !== false) {
   const deg = new Map();
   for (const e of fileEdges.values()) for (const x of [e.s, e.t]) if (x.startsWith("f:")) deg.set(x.slice(2), (deg.get(x.slice(2)) || 0) + e.w);
   const placed = [...owner.keys()].sort((a, b) => (deg.get(b) || 0) - (deg.get(a) || 0) || src.get(a).length - src.get(b).length);
-  let total = 0, full = 0, outl = 0;
+  let total = 0, fullBytes = 0, full = 0, outl = 0, left = 0;
   source = {};
   for (const f of placed) {
     const t = redact(src.get(f));
-    if (t.length <= FILE_KB * 1024 && total + t.length <= TOTAL) { source[f] = { t }; total += t.length; full++; }
-    else { source[f] = { o: outline(f, t) }; total += source[f].o.length; outl++; }
+    // full files take at most half of the budget, so that a big repo still gets outlines of many files
+    // count the bytes source.json really holds: the path, the JSON quotes and escapes, UTF-8
+    const cost = (x) => Buffer.byteLength(JSON.stringify(f)) + Buffer.byteLength(JSON.stringify(x)) + 8;
+    const ct = cost(t);
+    if (t.length <= FILE_KB * 1024 && fullBytes + ct <= TOTAL / 2) { source[f] = { t }; total += ct; fullBytes += ct; full++; continue; }
+    const o = outline(f, t), co = cost(o);
+    if (total + co <= TOTAL) { source[f] = { o }; total += co; outl++; } else left++; // past the cap: Ask only names it
   }
-  source = { files: source, full, outl, kb: Math.round(total / 1024) };
+  source = { files: source, full, outl, left, kb: Math.round(total / 1024) };
 }
 
 // 7. The page, and an index of file -> group for tools that map changes onto the map.
@@ -544,13 +631,17 @@ const bare = [...owner.keys()].filter((f) => !nodes.get(fid(f)).summary);
 const langs = {}; for (const f of files) langs[langOf(f)] = (langs[langOf(f)] || 0) + 1;
 console.log(`${files.length} files (${tables.size ? tables.size + " tables, " : ""}${Object.entries(langs).map(([k, v]) => `${v} ${k}`).join(", ")}), ${owner.size} placed, ${unowned.length} unplaced, ${data.edges.length} edges -> ${out}`);
 if (unowned.length) console.log("unplaced:\n  " + unowned.join("\n  "));
-if (bare.length) console.log(`no summary (add to "notes"): ${bare.length}\n  ` + bare.join("\n  "));
+if (bare.length) { // the most connected first, and only the first 40: a big repo has thousands
+  const deg = new Map(); for (const e of data.edges) for (const x of [e.s, e.t]) deg.set(x, (deg.get(x) || 0) + e.w);
+  bare.sort((a, b) => (deg.get(fid(b)) || 0) - (deg.get(fid(a)) || 0) || a.localeCompare(b));
+  console.log(`no summary (add to "notes"): ${bare.length}${bare.length > 40 ? ", the 40 most connected:" : ""}\n  ` + bare.slice(0, 40).join("\n  "));
+}
 if (warnings.length) console.log("warnings:\n  " + warnings.join("\n  "));
 if (history) { const ch = history.commits; console.log(`history: ${ch.length} commits${ch.length ? ` (${ch[0].d.slice(0, 10)} → ${ch[ch.length - 1].d.slice(0, 10)})` : ""}, ${ch.reduce((a, c) => a + c.files.length, 0)} file changes on the map, ${ch.reduce((a, c) => a + c.edges.add.length + c.edges.del.length, 0)} arrow changes, ${history.turns.length} Claude turns, diffs ${history.diffs ? Math.round(fs.statSync(path.join(path.dirname(out), "diffs.json")).size / 1024) + " KB" : "off"}`); }
-console.log(source ? `source for Ask: ${source.full} files in full, ${source.outl} as outlines, ${source.kb} KB${masked ? `, ${masked} secret-looking values masked` : ""}` : "source for Ask: off");
+console.log(source ? `source for Ask: ${source.full} files in full, ${source.outl} as outlines${source.left ? `, ${source.left} left out (over --source-kb)` : ""}, ${source.kb} KB${masked ? `, ${masked} secret-looking values masked` : ""}` : "source for Ask: off");
 if (args.includes("--summary")) {
   // connections between groups (files rolled up), strongest first: the check that the grouping tells a true story
-  const g = (id) => { let n = nodes.get(id); while (n.kind === "file") n = nodes.get(n.parent); return n.id; };
+  const g = (id) => { let n = nodes.get(id); while (n.kind === "file" || n.kind === "table") n = nodes.get(n.parent); return n.id; };
   const agg = new Map();
   for (const e of fileEdges.values()) { const a = g(e.s), b = g(e.t); if (a !== b) agg.set(a + " -> " + b, (agg.get(a + " -> " + b) || 0) + e.w); }
   console.log("connections:\n  " + [...agg].sort((x, y) => y[1] - x[1]).slice(0, 40).map(([k, w]) => `${k}  ${w}`).join("\n  "));

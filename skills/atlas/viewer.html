@@ -751,13 +751,14 @@ async function codeContext(id, budget) {
   let left = budget, fullLeft = budget * (big ? 0.35 : 0.75), full = 0, outl = 0, named = [];
   const parts = [];
   for (const f of picks) {
-    const p = N.get(f).path, s = src[p]; if (!s) continue;
+    const p = N.get(f).path, s = src[p]; if (!s) { named.push(p); continue; }
     if (s.t && s.t.length <= fullLeft && s.t.length <= left) { parts.push(`=== ${p} (full) ===\n${s.t}`); fullLeft -= s.t.length; left -= s.t.length; full++; continue; }
     const o = (s.o ?? s.t.split("\n").filter((l) => /^\s*(export|async|function|class|interface|type|def|public|private|protected|fun|val|const)\b/.test(l)).join("\n")).split("\n").slice(0, olines).map((l) => l.slice(0, 140)).join("\n");
     if (o && o.length + 40 <= left) { parts.push(`=== ${p} (outline: declarations only) ===\n${o}`); left -= o.length + 40; outl++; }
     else named.push(p);
   }
-  if (!parts.length) return { text: "", full: 0 };
+  // no code fits: still name the files, so that Claude knows which ones it does not have
+  if (!parts.length) return { text: "", full: 0, named: named.length ? `FILES NOT SENT (${named.length}): ${named.slice(0, 20).join(", ")}${named.length > 20 ? ", …" : ""}` : "" };
   const head = `CODE: ${full} file${full === 1 ? "" : "s"} in full, ${outl} as outlines${named.length ? `, ${named.length} not included (${named.slice(0, 12).join(", ")}${named.length > 12 ? ", …" : ""})` : ""}.`;
   return { text: head + "\n\n" + parts.join("\n\n"), full, outl };
 }
@@ -854,7 +855,7 @@ async function send(q, shown, extra = "") {
     (code.text ? "You have the map below and the code for this box: full files where they fit, declarations only for the rest. Base the answer on the code. " +
       "If it depends on code you weren't given, say in one short line which file to open, and don't apologise. "
       : "You only have the map below (box names, one-line summaries, file paths, connections, table columns), not the source. Say so when the answer needs the code. ") +
-    "Answer in at most 120 words of plain sentences or a short list. Name boxes exactly as the map does. No headings, no preamble.\n\nMAP\n" + context(askId) + (extra ? "\n\n" + extra : "") + (code.text ? "\n\n" + code.text : "");
+    "Answer in at most 120 words of plain sentences or a short list. Name boxes exactly as the map does. No headings, no preamble.\n\nMAP\n" + context(askId) + (extra ? "\n\n" + extra : "") + (code.text ? "\n\n" + code.text : code.named ? "\n\n" + code.named : "");
   const msgs = history.length ? [{ role: "user", content: sys + "\n\nQUESTION\n" + history[0].q }, { role: "assistant", content: history[0].a }, ...history.slice(1).flatMap((h) => [{ role: "user", content: h.q }, { role: "assistant", content: h.a }]), { role: "user", content: q }] : sys + "\n\nQUESTION\n" + q;
   try {
     const r = await sampler(msgs, { signal: ctrl.signal, modelTier: "default", cache: false, onText: ({ text }) => { aEl.textContent = text; askLog.scrollTop = askLog.scrollHeight; } });
