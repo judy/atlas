@@ -809,9 +809,9 @@ if (!args.includes("--no-history") && git(["rev-parse", "--git-dir"])) {
 }
 
 // 6c. Source for "Ask Claude": a side file the page loads on the first question, then sends only the code under the
-// box asked about (see ASK limits in viewer.html). Limits: files over FILE_KB go as outlines only; once the total
-// passes --source-kb (default 3072), the least-connected files go as outlines only. Secret-looking values are masked
-// here and in diffs. Off with --no-source or "source": false in the model.
+// box asked about (see ASK limits in viewer.html). Limits: files over FILE_KB go as outlines only; the most connected
+// files go in full until they fill half of --source-kb (default 3072), the rest as outlines until the total is full, and
+// what is left is only named when someone asks. Secret-looking values are masked here and in diffs. Off with --no-source or "source": false in the model.
 const SECRET_RES = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
   /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{10,}/g, /\bsk-[A-Za-z0-9_-]{20,}/g, /\bgh[pousr]_[A-Za-z0-9]{30,}/g,
@@ -843,14 +843,19 @@ if (!args.includes("--no-source") && model.source !== false) {
   const deg = new Map();
   for (const e of fileEdges.values()) for (const x of [e.s, e.t]) if (x.startsWith("f:")) deg.set(x.slice(2), (deg.get(x.slice(2)) || 0) + e.w);
   const placed = [...owner.keys()].sort((a, b) => (deg.get(b) || 0) - (deg.get(a) || 0) || src.get(a).length - src.get(b).length);
-  let total = 0, full = 0, outl = 0;
+  let total = 0, fullBytes = 0, full = 0, outl = 0, left = 0;
   source = {};
   for (const f of placed) {
     const t = redact(src.get(f));
-    if (t.length <= FILE_KB * 1024 && total + t.length <= TOTAL) { source[f] = { t }; total += t.length; full++; }
-    else { source[f] = { o: outline(f, t) }; total += source[f].o.length; outl++; }
+    // full files take at most half of the budget, so that a big repo still gets outlines of many files
+    // count the bytes source.json really holds: the path, the JSON quotes and escapes, UTF-8
+    const cost = (x) => Buffer.byteLength(JSON.stringify(f)) + Buffer.byteLength(JSON.stringify(x)) + 8;
+    const ct = cost(t);
+    if (t.length <= FILE_KB * 1024 && fullBytes + ct <= TOTAL / 2) { source[f] = { t }; total += ct; fullBytes += ct; full++; continue; }
+    const o = outline(f, t), co = cost(o);
+    if (total + co <= TOTAL) { source[f] = { o }; total += co; outl++; } else left++; // past the cap: Ask only names it
   }
-  source = { files: source, full, outl, kb: Math.round(total / 1024) };
+  source = { files: source, full, outl, left, kb: Math.round(total / 1024) };
 }
 
 // 7. The page, and an index of file -> group for tools that map changes onto the map.
@@ -885,7 +890,7 @@ if (unowned.length) console.log("unplaced:\n  " + unowned.join("\n  "));
 if (bare.length) console.log(`no summary (add to "notes"): ${bare.length}\n  ` + bare.join("\n  "));
 if (warnings.length) console.log("warnings:\n  " + warnings.join("\n  "));
 if (history) { const ch = history.commits; console.log(`history: ${ch.length} commits${ch.length ? ` (${ch[0].d.slice(0, 10)} → ${ch[ch.length - 1].d.slice(0, 10)})` : ""}, ${ch.reduce((a, c) => a + c.files.length, 0)} file changes on the map, ${ch.reduce((a, c) => a + c.edges.add.length + c.edges.del.length, 0)} arrow changes, ${history.turns.length} agent turns, diffs ${history.diffs ? Math.round(fs.statSync(path.join(path.dirname(out), "diffs.json")).size / 1024) + " KB" : "off"}`); }
-console.log(source ? `source for Ask: ${source.full} files in full, ${source.outl} as outlines, ${source.kb} KB${masked ? `, ${masked} secret-looking values masked` : ""}` : "source for Ask: off");
+console.log(source ? `source for Ask: ${source.full} files in full, ${source.outl} as outlines${source.left ? `, ${source.left} left out (over --source-kb)` : ""}, ${source.kb} KB${masked ? `, ${masked} secret-looking values masked` : ""}` : "source for Ask: off");
 if (args.includes("--summary")) {
   // connections between groups (files rolled up), strongest first: the check that the grouping tells a true story
   const g = (id) => { let n = nodes.get(id); while (n.kind === "file") n = nodes.get(n.parent); return n.id; };

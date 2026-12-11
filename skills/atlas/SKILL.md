@@ -76,7 +76,8 @@ light up what changed, see arrows that appeared or went away, and open just the 
 Publish `diffs.json` together with the page. **Code for Ask:** the build also writes `source.json` (each file's code, secret-looking values masked) so
 *Ask Claude* can read the code under the box it's asked about, not just the map. Limits: about 60 KB of code per question
 (full files for the most connected, outlines of the rest); files over 100 KB go as outlines only; the whole file stops at
-3 MB (`--source-kb N`). Anyone who can open the page can read this code: for a map you'll share without the code, build
+3 MB (`--source-kb N`), and full files take at most half of it. In a big repo, Ask only names the least
+connected files. Anyone who can open the page can read this code: for a map you'll share without the code, build
 with `--no-source` or set `"source": false` in the model. Files the model excludes (tests, styles) count as "off the map".
 
 **Claude turns:** the plugin's hook (`hooks/hooks.json` → `turn-hook.mjs`) records what each Claude turn changes in
