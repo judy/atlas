@@ -138,7 +138,9 @@ Hand-placed positions live in the viewer's browser storage. Rebuilding never mov
 page. For a page that will be published or shared, set `"editorUrl": ""`: the button goes away and so does the path.
 
 Kinds: `world` (the canvas), `actor`, `system`, `container`, `group` (default below containers), `datastore`,
-`outside`, `external`. Files are added automatically. Java/Kotlin package globs use dots:
+`outside`, `external`. Files are added automatically. In globs, `*` stays inside one folder and `**/` is any
+number of whole folders: `app/**/tag*` takes `app/models/tag.ts`, but not `app/jobs/fix_staged_users.ts`.
+Java/Kotlin package globs use dots:
 `"packages": ["software.amazon.awssdk.*"]`. Go
 package globs are full module paths: `"packages": ["github.com/aws/aws-sdk-go-v2/**"]`. A datastore with no files of its own can use `detect` (for example
 `"text": "JpaRepository<"`).
