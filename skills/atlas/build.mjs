@@ -460,17 +460,32 @@ const schemaFiles = [];
     if (e.isDirectory()) walk(rel); else if (/\.(sql|prisma)$/.test(e.name)) schemaFiles.push(rel);
   }
 })("");
+const sqlKeys = []; // keys set apart from their column: a table-level PRIMARY KEY (…), or pg_dump's ALTER TABLE … ADD … KEY
 for (const f of schemaFiles.sort()) {
   const text = fs.readFileSync(path.join(repo, f), "utf8");
   if (f.endsWith(".sql")) for (const m of text.matchAll(/create\s+table\s+(?:if\s+not\s+exists\s+)?(?:["`]?\w+["`]?\.)?["`]?(\w+)["`]?\s*\(/gi)) {
     const cols = [], refs = [];
-    for (const part of topLevel(block(text, m.index + m[0].length - 1))) {
+    for (const raw of topLevel(block(text, m.index + m[0].length - 1))) {
+      const part = raw.replace(/--[^\n]*/g, "").trim();
       const r = part.match(/references\s+(?:["`]?\w+["`]?\.)?["`]?(\w+)/i); if (r) refs.push(r[1]);
+      // table-level keys: [CONSTRAINT x] PRIMARY KEY (a, b), [CONSTRAINT x] FOREIGN KEY (a) REFERENCES t
+      const key = part.match(/^(?:constraint\s+["`]?\w+["`]?\s+)?(primary|foreign)\s+key\s*\(([^)]*)\)/i);
+      if (key) for (const column of key[2].split(",").map((x) => x.trim().replace(/["`]/g, ""))) sqlKeys.push({ table: m[1], column, pk: /^p/i.test(key[1]) });
       if (/^(constraint|primary\s+key|foreign\s+key|unique|check|exclude)\b/i.test(part)) continue;
-      const c = part.match(/^["`]?(\w+)["`]?\s+([\w]+(?:\s*\([^)]*\))?)/); if (!c) continue;
-      cols.push({ n: c[1], t: c[2].toLowerCase(), k: /primary\s+key/i.test(part) ? "pk" : r ? "fk" : "" });
+      // a MySQL index line: KEY `idx` (`col`), FULLTEXT KEY …, INDEX (col). A column named "key" has a type instead.
+      if (/^(?:key|index|fulltext|spatial)\b(?:\s+(?:key|index)\b)?(?:\s+["`]?\w+["`]?)?\s*\(\s*["`]?[a-z_]/i.test(part)) continue;
+      const c = part.match(/^["`]?(\w+)["`]?\s+([\s\S]+)$/); if (!c) continue;
+      // the whole type, up to the first constraint word: "character varying(255) NOT NULL" -> "character varying(255)"
+      const type = c[2].replace(/\s+(?:not\s+null|null|default|primary\s+key|references|constraint|unique|check|generated|collate|auto_increment|autoincrement|identity)\b[\s\S]*$/i, "").replace(/\s+/g, " ").trim();
+      cols.push({ n: c[1], t: type.toLowerCase(), k: /primary\s+key/i.test(part) ? "pk" : r ? "fk" : "" });
     }
     addTable({ name: m[1], columns: cols, refs, file: f, sql: true });
+  }
+  const alter = /alter\s+table\s+(?:only\s+)?(?:if\s+exists\s+)?(?:["`]?\w+["`]?\.)?["`]?(\w+)["`]?\s+add\s+(?:constraint\s+["`]?\w+["`]?\s+)?(foreign|primary)\s+key\s*\(([^)]*)\)(?:\s*references\s+(?:["`]?\w+["`]?\.)?["`]?(\w+))?/gi;
+  if (f.endsWith(".sql")) for (const m of text.matchAll(alter)) {
+    const cols = m[3].split(",").map((x) => x.trim().replace(/["`]/g, ""));
+    if (m[2].toLowerCase() === "primary") for (const column of cols) sqlKeys.push({ table: m[1], column, pk: true });
+    else if (m[4]) sqlKeys.push({ table: m[1], column: cols[0], to: m[4] });
   }
   if (f.endsWith(".prisma")) for (const m of text.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm)) {
     const cols = [], refs = [];
@@ -482,6 +497,13 @@ for (const f of schemaFiles.sort()) {
     }
     addTable({ name: (m[2].match(/@@map\("(\w+)"\)/) || [])[1] || m[1], columns: cols, refs, file: f, sym: m[1] });
   }
+}
+for (const k of sqlKeys) {
+  const t = tables.get(k.table); if (!t) continue;
+  const c = t.columns.find((x) => x.n === k.column);
+  if (k.pk) { if (c) c.k = "pk"; continue; }
+  if (k.to) t.refs.push(k.to); // a FOREIGN KEY inside CREATE TABLE already gave its table to refs
+  if (c && c.k !== "pk") c.k = "fk";
 }
 // refs can name a table, a Drizzle variable or a JPA/Prisma class: normalise to table names
 const bySym = new Map([...tables.values()].filter((t) => t.sym).map((t) => [t.sym, t.name]));

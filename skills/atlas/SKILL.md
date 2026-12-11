@@ -41,7 +41,7 @@ Files in this skill's folder (the base directory shown when this skill loads):
    - **Quiet:** mark a utility hub that everything imports (`shared`, `utils`) `"quiet": true` so it doesn't
      tangle the map.
    - **Tables:** mark the datastore `"tables": true`. The builder reads Drizzle, JPA `@Entity`, SQL
-     `CREATE TABLE` and Prisma, puts each table inside it (with columns, PK/FK and foreign-key arrows), and
+     `CREATE TABLE` (also pg_dump and mysqldump files) and Prisma, puts each table inside it (with columns, PK/FK and foreign-key arrows), and
      links the code that uses each table. If the datastore also owns files, they move into a "Schema code" box.
    - **Notes:** a ≤10-word line for each file that has no opening comment (the build lists them).
      The build takes a file's summary from an `@description` / `@file` / `@fileoverview` tag first, else its opening
