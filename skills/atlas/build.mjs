@@ -22,7 +22,7 @@ const outArg = args.indexOf("--out");
 const out = outArg > -1 ? path.resolve(args[outArg + 1]) : path.join(modelDir, "atlas.html");
 
 const globRe = (g) => new RegExp("^" + g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\//g, "\u0001").replace(/\*\*/g, "\u0000").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\u0001/g, "(?:.*/)?").replace(/\u0000/g, ".*") + "$"); // "**/" is any number of whole folders
-const LANG = { ".ts": "js", ".tsx": "js", ".mts": "js", ".cts": "js", ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".java": "jvm", ".kt": "jvm", ".cls": "jvm", ".trigger": "jvm", ".py": "py", ".c": "cpp", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".h": "cpp", ".hh": "cpp", ".hpp": "cpp", ".hxx": "cpp", ".ipp": "cpp", ".go": "go", ".rs": "rs" };
+const LANG = { ".ts": "js", ".tsx": "js", ".mts": "js", ".cts": "js", ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".gjs": "js", ".gts": "js", ".java": "jvm", ".kt": "jvm", ".cls": "jvm", ".trigger": "jvm", ".py": "py", ".c": "cpp", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".h": "cpp", ".hh": "cpp", ".hpp": "cpp", ".hxx": "cpp", ".ipp": "cpp", ".go": "go", ".rs": "rs" };
 // Salesforce Apex reads like Java. .cls is also LaTeX's class file, so Apex only counts inside classes/ (and triggers/).
 const APEX_DIR = { ".cls": "classes", ".trigger": "triggers" };
 const isApex = (f) => { const d = APEX_DIR[path.extname(f)]; return !!d && f.split("/").slice(0, -1).includes(d); };
@@ -135,7 +135,7 @@ function jsImports(f, text) {
 }
 // TypeScript ESM imports name the compiled file: "./util.js" for util.ts.
 const TS_OF = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
-const fileAt = (base) => ["", ".ts", ".tsx", ".mts", ".js", ".jsx", ".mjs", "/index.ts", "/index.tsx", "/index.js"].map((x) => base + x).find((x) => fileSet.has(x))
+const fileAt = (base) => ["", ".ts", ".tsx", ".mts", ".js", ".jsx", ".mjs", ".gts", ".gjs", "/index.ts", "/index.tsx", "/index.js"].map((x) => base + x).find((x) => fileSet.has(x))
   ?? (TS_OF[path.posix.extname(base)] || []).map((x) => base.replace(/\.\w+$/, x)).find((x) => fileSet.has(x));
 // The file an import names; "" when it is the repo's own but names no scanned file (a stylesheet, say); null for a package.
 function jsTarget(f, s) {
