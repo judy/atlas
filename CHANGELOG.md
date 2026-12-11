@@ -25,7 +25,7 @@ update, so raise it with every release (see "Releasing" in the README).
 - **More than one database.** A datastore can take `"tables": ["reporting"]` (database names or schema-file globs).
   Then each database gets its own box. Tables from `db/<name>_schema.rb` are in database `<name>`.
 - **Summaries for Ruby.** Summaries do not use magic comments, annotate blocks or notes to developers (TODO, a bare
-  URL). A file without a comment gets a line such as "Model for the bookings table", "Actions: index, show" or
+  URL). A file without a comment gets a line such as "Model for the posts table", "Actions: index, show" or
   "Emails: confirmed, cancelled".
 - **An app in a folder of a bigger repo** (for example, the `rails/` folder of a monorepo) now gets its own history.
   The history shows only the commits that change the app, with paths from the app's folder. The Claude hook uses the

@@ -155,7 +155,7 @@ Tables come from `db/schema.rb` (`db/<name>_schema.rb` for another database), `d
 `== Schema Information` comments, or, when there is none of these, the migrations. The builder reads them under
 `db/` even when the model excludes `db/**`. Good `exclude` entries: `"spec/**"`, `"test/**"`, `"db/migrate/**"`,
 `"db/*_migrate/**"`, `"public/**"`, `"tmp/**"`, `"app/assets/**"`, `"vendor/**"`. Group by feature, not by Rails folder: a
-"Bookings" group can own its controller, views, model and jobs. A big app (thousands of files) needs nested groups
+"Orders" group can own its controller, views, model and jobs. A big app (thousands of files) needs nested groups
 under each container. An app with engines or plugins (`plugins/*/plugin.rb`, `engines/*`) reads best with one group
 per engine or plugin under a "Plugins" container, and with `"**/db/migrate/**"`, `"**/spec/**"`, `"**/test/**"` in
 `exclude`. Rails code seldom `require`s its gems, so detect outside services with `packages`: it matches required
