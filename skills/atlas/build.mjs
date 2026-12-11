@@ -710,13 +710,17 @@ let history = null;
 const diffs = {};
 if (!args.includes("--no-history") && git(["rev-parse", "--git-dir"])) {
   const n = +(argVal("--commits") || 100), since = argVal("--since");
-  const log = git(["log", "--first-parent", "--diff-merges=first-parent", "-M", `-n${n}`, ...(since ? [`--since=${since}`] : []), "--format=%x1e%H%x1f%h%x1f%an%x1f%aI%x1f%s", "--numstat", "--summary"]).toString();
+  // an app in a folder of a bigger repo (a monorepo's rails/): only its commits, with paths from its own folder
+  const prefix = git(["rev-parse", "--show-prefix"])?.toString().trim() || "";
+  const REL = prefix ? ["--relative"] : [], HERE = prefix ? ["--", "."] : [];
+  const log = git(["log", "--first-parent", "--diff-merges=first-parent", "-M", `-n${n}`, ...(since ? [`--since=${since}`] : []), "--format=%x1e%H%x1f%h%x1f%an%x1f%aI%x1f%s", "--numstat", "--summary", ...REL, ...HERE]).toString();
   const placeOf = (p) => (owner.has(p) ? fid(p) : (leafRules.find((r) => r.res.some((re) => re.test(p))) || {}).id || null);
   // Fill c.files from `--numstat --summary` lines; changes outside the map only count.
   const readChanges = (c, rest) => {
     const created = new Set(), deleted = new Set();
     for (const line of rest) {
-      const m = line.match(/^ (create|delete) mode \d+ (.+)$/); if (m) (m[1] === "create" ? created : deleted).add(m[2]);
+      // --summary gives paths from the repo top even with --relative: take the app's folder off
+      const m = line.match(/^ (create|delete) mode \d+ (.+)$/); if (m) (m[1] === "create" ? created : deleted).add(prefix && m[2].startsWith(prefix) ? m[2].slice(prefix.length) : m[2]);
     }
     for (const line of rest) {
       const m = line.match(/^(\d+|-)\t(\d+|-)\t(.+)$/); if (!m) continue;
@@ -749,7 +753,7 @@ if (!args.includes("--no-history") && git(["rev-parse", "--git-dir"])) {
       .filter((r) => r && r.a && r.b && Date.parse(r.t) >= sinceT).slice(-(+(argVal("--turns") || 200)));
     for (const r of recs) {
       const ra = `refs/atlas/turns/${r.id}/a`, rb = `refs/atlas/turns/${r.id}/b`;
-      const out_ = git(["diff", "--numstat", "--summary", "-M", ra, rb]); if (out_ == null) continue;
+      const out_ = git(["diff", "--numstat", "--summary", "-M", ...REL, ra, rb, ...HERE]); if (out_ == null) continue;
       const c = { h: "t-" + r.id, sh: r.id.slice(-6), a: r.agent || "Claude", d: r.t, s: r.prompt || "(no prompt)", sess: r.session, ra, rb, files: [], out: 0, edges: { add: [], del: [] } };
       Object.defineProperties(c, { base: { value: ra }, head: { value: rb }, turn: { value: true } });
       readChanges(c, out_.toString().split("\n"));
@@ -758,8 +762,11 @@ if (!args.includes("--no-history") && git(["rev-parse", "--git-dir"])) {
   }
   const all = [...commits, ...turns];
   // arrows before/after, for changed code files only, read in one batch through git cat-file
-  const want = [];
-  for (const c of all) for (const f of c.files) if (langOf(f.p)) { want.push(`${c.head}:${f.p}`, `${c.base}:${f.from || f.p}`); }
+  const want = [], wantKey = [];
+  for (const c of all) for (const f of c.files) if (langOf(f.p)) {
+    wantKey.push(`${c.head}:${f.p}`, `${c.base}:${f.from || f.p}`);
+    want.push(`${c.head}:${prefix}${f.p}`, `${c.base}:${prefix}${f.from || f.p}`); // cat-file reads paths from the top
+  }
   const blobs = new Map();
   if (want.length) {
     const buf = git(["cat-file", "--batch"], want.join("\n") + "\n");
@@ -768,7 +775,7 @@ if (!args.includes("--no-history") && git(["rev-parse", "--git-dir"])) {
       const nl = buf.indexOf(10, i), hdr = buf.slice(i, nl).toString();
       if (/ missing$/.test(hdr)) { i = nl + 1; k++; continue; }
       const size = +hdr.split(" ")[2];
-      blobs.set(want[k], buf.slice(nl + 1, nl + 1 + size).toString()); i = nl + 1 + size + 1; k++;
+      blobs.set(wantKey[k], buf.slice(nl + 1, nl + 1 + size).toString()); i = nl + 1 + size + 1; k++;
     }
   }
   const nodeOfPath = (p) => placeOf(p);
@@ -784,7 +791,7 @@ if (!args.includes("--no-history") && git(["rev-parse", "--git-dir"])) {
   let total = 0; const CAP_FILE = 30000, CAP_ALL = +(argVal("--diff-cap") || 3e6);
   if (!args.includes("--no-diffs")) for (const c of [...turns].reverse().concat([...commits].reverse())) {
     if (total > CAP_ALL || !c.files.length) continue;
-    const out_ = git(c.turn ? ["diff", "--no-color", "-U3", "-M", c.base, c.head] : ["show", "--format=", "--no-color", "-U3", "-M", "--diff-merges=first-parent", c.h]); if (!out_) continue;
+    const out_ = git(c.turn ? ["diff", "--no-color", "-U3", "-M", ...REL, c.base, c.head, ...HERE] : ["show", "--format=", "--no-color", "-U3", "-M", "--diff-merges=first-parent", ...REL, c.h, ...HERE]); if (!out_) continue;
     const onMap = new Set(c.files.map((f) => f.p)), per = {};
     for (const chunk of out_.toString().split(/^(?=diff --git )/m)) {
       const m = chunk.match(/^diff --git a\/(.+?) b\/(.+)$/m); if (!m || !onMap.has(m[2])) continue;

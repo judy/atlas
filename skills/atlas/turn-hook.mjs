@@ -26,7 +26,18 @@ function main() {
     return r.status === 0 ? r.stdout.trim() : null;
   };
   const top = run(cwd, ["rev-parse", "--show-toplevel"]); if (!top) return;
-  const model = path.join(top, ".atlas", "model.json"); if (!fs.existsSync(model)) return;
+  // The atlas to record for: the nearest .atlas/model.json from the working folder up to the repo's top (an app can
+  // sit in a folder of it). The walk uses git's own path from the top, so a symlink or another letter case in cwd does
+  // not matter. A session at the top of a monorepo records for the atlases in its folders (two levels down).
+  const has = (d) => fs.existsSync(path.join(d, ".atlas", "model.json"));
+  const parts = (run(cwd, ["rev-parse", "--show-prefix"]) || "").split("/").filter(Boolean);
+  let models = [];
+  for (let k = parts.length; k >= 0 && !models.length; k--) { const d = path.join(top, ...parts.slice(0, k)); if (has(d)) models = [d]; }
+  if (!models.length) {
+    const kids = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules").map((e) => path.join(d, e.name)); } catch { return []; } };
+    for (const a of kids(top)) { if (has(a)) models.push(a); else for (const b of kids(a)) if (has(b)) models.push(b); }
+  }
+  if (!models.length) return;
   const git = (a, env) => run(top, a, env);
   const gdir = path.resolve(top, git(["rev-parse", "--git-dir"]) || ".git");
   const dir = path.join(gdir, "atlas"); if (!fs.existsSync(path.join(dir, "enabled"))) return;
@@ -40,7 +51,7 @@ function main() {
     // git does not see a same-size edit.
     try { const real = path.join(gdir, "index"), s = fs.statSync(real); fs.copyFileSync(real, idx); fs.utimesSync(idx, s.atime, s.mtime); } catch {}
     const env = { GIT_INDEX_FILE: idx };
-    if (git(["add", "-A", "--", ".", ":(exclude).atlas"], env) == null) return null;
+    if (git(["add", "-A", "--", ".", ":(exclude).atlas", ":(exclude,glob)**/.atlas/**"], env) == null) return null;
     return git(["write-tree"], env);
   };
   const head = () => git(["rev-parse", "-q", "--verify", "HEAD"]) || "";
@@ -66,7 +77,7 @@ function main() {
   }
   if (changed || h !== st.head) {
     const build = path.join(path.dirname(fileURLToPath(import.meta.url)), "build.mjs");
-    spawn(process.execPath, [build, model], { cwd: top, detached: true, stdio: "ignore", env: { ...process.env, ATLAS_HOOK: "1" } }).unref();
+    for (const d of models) spawn(process.execPath, [build, path.join(d, ".atlas", "model.json")], { cwd: top, detached: true, stdio: "ignore", env: { ...process.env, ATLAS_HOOK: "1" } }).unref();
   }
   // a turn that continues (another Stop for the same prompt) counts from here
   fs.writeFileSync(stateF, JSON.stringify({ ...st, a: b, head: h }));
