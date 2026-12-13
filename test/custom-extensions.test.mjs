@@ -16,19 +16,19 @@ test("custom extensions are mapped without an import scanner", (t) => {
   git("init", "-q");
   git("config", "user.name", "Atlas test");
   git("config", "user.email", "atlas-test@example.invalid");
-  write("main.rb", "puts 1\n");
+  write("main.cs", "class A {}\n");
   write("entry.js", 'import "./helper.js";\n');
   write("helper.js", "export const value = 1;\n");
-  git("add", "main.rb", "entry.js", "helper.js");
+  git("add", "main.cs", "entry.js", "helper.js");
   git("commit", "-qm", "Add fixture files");
-  write("main.rb", "puts 1\n\nputs 2\n");
-  git("add", "main.rb");
-  git("commit", "-qm", "Update Ruby file");
+  write("main.cs", "class A {}\n\nclass B {}\n");
+  git("add", "main.cs");
+  git("commit", "-qm", "Update C# file");
 
   const model = {
     name: "Custom extensions",
     repo: ".",
-    extensions: [".rb", ".js"],
+    extensions: [".cs", ".js"],
     root: { id: "world", name: "World", children: [{ id: "group", name: "Group", paths: ["**"] }] },
   };
   const modelPath = path.join(repo, "model.json");
@@ -38,11 +38,11 @@ test("custom extensions are mapped without an import scanner", (t) => {
   const html = fs.readFileSync(output, "utf8");
   const data = JSON.parse(html.split("const DATA=")[1].split("</script>")[0].trim().replace(/;$/, ""));
 
-  const rb = data.nodes.find((node) => node.path === "main.rb");
-  assert.equal(rb.parent, "group");
-  assert.equal(rb.lines, 4);
-  assert.ok(data.history.commits.some((commit) => commit.files.some((file) => file.p === "main.rb" && file.st === "M")));
-  assert.ok(!data.edges.some((edge) => edge.s === rb.id || edge.t === rb.id));
+  const cs = data.nodes.find((node) => node.path === "main.cs");
+  assert.equal(cs.parent, "group");
+  assert.equal(cs.lines, 4);
+  assert.ok(data.history.commits.some((commit) => commit.files.some((file) => file.p === "main.cs" && file.st === "M")));
+  assert.ok(!data.edges.some((edge) => edge.s === cs.id || edge.t === cs.id));
   assert.ok(data.edges.some((edge) => edge.s === "f:entry.js" && edge.t === "f:helper.js"));
   assert.match(log, /1 other/);
 });

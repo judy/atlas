@@ -16,7 +16,8 @@ leaving an open box merge at a gateway dot on its border, labelled with how they
 Hover for one line about any box. Drag boxes wherever you like; Atlas remembers where you put them.
 
 **See the database.** The datastore holds the real tables: columns, primary and foreign keys, and arrows from
-the code that uses each table. Reads Drizzle, JPA `@Entity`, SQL `CREATE TABLE` and Prisma.
+the code that uses each table. Reads Drizzle, JPA `@Entity`, SQL `CREATE TABLE`, Prisma and Rails schemas. An app
+with more than one database can show each database in its own box.
 Rust code links to its tables through SeaORM `table_name` and SQL in strings.
 
 ![Database box with tables and foreign keys](docs/tables.png)
@@ -57,7 +58,7 @@ the diffs and your prompts on the Claude row, but never your local folder path. 
 /plugin install atlas@atlas
 ```
 
-Then run `/atlas` in any repo (JS/TS, Java/Kotlin, Python, C/C++, Go, Rust, Salesforce Apex and LWC). Run it again later to refresh the map and history.
+Then run `/atlas` in any repo (JS/TS, Java/Kotlin, Python, Ruby and Rails, C/C++, Go, Rust, Salesforce Apex and LWC). Run it again later to refresh the map and history.
 
 Installing the plugin also turns on the Claude row. Start a new session afterwards, because hooks load when a
 session starts. From then on, each turn that changes code in a repo with an atlas (`.atlas/model.json`) is
@@ -128,6 +129,7 @@ history with `--no-history`. To publish nothing at all, use `/atlas local` or `"
 - `skills/atlas/build.mjs` adds the **facts**. It places every file, reads imports, finds tables and
   outside services, reads the last 100 commits, and writes `atlas.html` (the page), `index.json`
   (file → box), `diffs.json` (loaded only when you open a diff) and `source.json` (the code *Ask Claude* reads).
+- `skills/atlas/ruby.mjs` reads Ruby and Rails for the builder: constant names, Rails conventions and schemas.
 - `skills/atlas/viewer.html` is the page: ELK.js layout, hand-drawn bundled arrows, no framework.
 
 ```

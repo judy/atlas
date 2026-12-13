@@ -107,3 +107,74 @@ test("JVM files in one group share one style: all class names once any name shri
   }, [{ id: "api", name: "API", paths: ["**"] }]);
   assert.deepEqual(Object.values(n).sort(), ["ProblemController", "RestConfig", "UserController", "UserProblemController"]);
 });
+
+test("Ruby class files go by their constant and templates by their view path, without the group's shared part", () => {
+  const n = names({
+    "app/controllers/admin/posts_controller.rb": "module Admin\n  class PostsController < ApplicationController\n  end\nend\n",
+    "app/models/admin/report.rb": "class Admin::Report\nend\n",
+    "app/views/admin/posts/index.html.erb": "<h1>Posts</h1>\n",
+    "app/views/admin/posts/_form.html.erb": "<form></form>\n",
+    "app/controllers/posts_controller.rb": "class PostsController < ApplicationController\nend\n",
+    "app/controllers/blog/comments_controller.rb": "class Blog::CommentsController < ApplicationController\nend\n",
+    "app/models/post.rb": "class Post < ApplicationRecord\nend\n",
+    "app/jobs/scheduled/publish_job.rb": "class PublishJob < ApplicationJob\nend\n",
+    "lib/api_client.rb": "class APIClient\nend\n",
+    "app/views/posts/show.html.erb": "<h1></h1>\n",
+    "app/views/posts/show.json.jbuilder": "json.id 1\n",
+    "app/views/posts/card.rb": "module Views\n  module Posts\n    class Card\n    end\n  end\nend\n",
+    "app/views/layouts/application.html+phone.erb": "<%= yield %>\n",
+    "config/initializers/blog.rb": "Rails.application.config.x.blog = true\n",
+  }, [{ id: "admin", name: "Admin", paths: ["app/*/admin/**"] }, { id: "blog", name: "Blog", paths: ["**"] }]);
+  assert.equal(n["app/controllers/admin/posts_controller.rb"], "PostsController"); // Admin:: is the group's
+  assert.equal(n["app/models/admin/report.rb"], "Report");
+  assert.equal(n["app/views/admin/posts/index.html.erb"], "posts/index");
+  assert.equal(n["app/views/admin/posts/_form.html.erb"], "posts/_form");
+  assert.equal(n["app/controllers/posts_controller.rb"], "PostsController");
+  assert.equal(n["app/controllers/blog/comments_controller.rb"], "Blog::CommentsController");
+  assert.equal(n["app/models/post.rb"], "Post");
+  assert.equal(n["app/jobs/scheduled/publish_job.rb"], "PublishJob"); // a collapsed folder
+  assert.equal(n["lib/api_client.rb"], "APIClient");                 // an acronym
+  assert.equal(n["app/views/posts/show.html.erb"], "posts/show.html"); // formats only on a clash
+  assert.equal(n["app/views/posts/show.json.jbuilder"], "posts/show.json");
+  assert.equal(n["app/views/posts/card.rb"], "Views::Posts::Card");
+  assert.equal(n["app/views/layouts/application.html+phone.erb"], "layouts/application");
+  assert.equal(n["config/initializers/blog.rb"], "config/initializers/blog"); // no constant: its path
+});
+
+test("Ruby names: a module that most of a group shares goes, long names keep two parts, clashes reach up", () => {
+  const cls = (c) => `class ${c}\n  X = 1\nend\n`;
+  const n = names({
+    "app/models/import.rb": cls("Import"),
+    "app/models/import/row.rb": cls("Import::Row"),
+    "app/models/import/column.rb": cls("Import::Column"),
+    "lib/blog/feed.rb": "module Blog\n  class Feed\n    X = 1\n  end\nend\n",
+    "lib/blog/mailer/queue.rb": cls("Blog::Mailer::Queue"),
+    "lib/blog/search/queue.rb": cls("Blog::Search::Queue"),
+    "lib/blog/adapters/relational/pagination/keyset_window.rb": cls("Blog::Adapters::Relational::Pagination::KeysetWindow"),
+    "lib/blog/engine.rb": "module Blog\n  class Engine < ::Rails::Engine\n  end\nend\n",
+    "lib/stats.rb": cls("Stats"),
+    "lib/ext/string.rb": "class String\n  def emoji? = false\nend\n",
+    "engines/wiki/lib/wiki/engine.rb": "module Wiki\n  class Engine < ::Rails::Engine\n  end\nend\n",
+    "engines/wiki/app/models/wiki/page.rb": cls("Wiki::Page"),
+    "engines/wiki/app/views/wiki/pages/show.html.erb": "x\n",
+    "engines/wiki/app/views/wiki/pages/show.json.jbuilder": "x\n",
+    "engines/wiki/app/views/wiki/pages/edit.html.erb": "x\n",
+  }, [{ id: "import", name: "Import", paths: ["app/models/**"] }, { id: "blog", name: "Blog", paths: ["lib/**"] }, { id: "wiki", name: "Wiki", paths: ["engines/**"] }]);
+  assert.equal(n["app/models/import/row.rb"], "Import::Row");   // Import is a class: it stays
+  assert.equal(n["lib/blog/feed.rb"], "Feed");                  // Stats does not keep Blog:: on the others
+  assert.equal(n["lib/stats.rb"], "Stats");
+  assert.equal(n["lib/blog/mailer/queue.rb"], "Mailer::Queue");
+  assert.equal(n["lib/blog/adapters/relational/pagination/keyset_window.rb"], "Pagination::KeysetWindow");
+  assert.equal(n["lib/blog/engine.rb"], "Blog::Engine");        // "Engine" says little
+  assert.equal(n["lib/ext/string.rb"], "ext/string");           // Ruby's String, not the app's
+  assert.equal(n["engines/wiki/lib/wiki/engine.rb"], "Wiki::Engine");
+  assert.equal(n["engines/wiki/app/models/wiki/page.rb"], "Page");
+  assert.equal(n["engines/wiki/app/views/wiki/pages/show.html.erb"], "pages/show.html"); // one view, two formats
+  assert.equal(n["engines/wiki/app/views/wiki/pages/show.json.jbuilder"], "pages/show.json");
+});
+
+test("Ruby names that clash without their namespace keep it", () => {
+  const cls = (c) => `class ${c}\n  X = 1\nend\n`;
+  const n = names({ "lib/blog/post.rb": cls("Blog::Post"), "lib/blog/tag.rb": cls("Blog::Tag"), "lib/blog/note.rb": cls("Blog::Note"), "lib/post.rb": cls("Post") }, [{ id: "a", name: "A", paths: ["**"] }]);
+  assert.deepEqual(n, { "lib/blog/note.rb": "Note", "lib/blog/post.rb": "Blog::Post", "lib/blog/tag.rb": "Tag", "lib/post.rb": "Post" });
+});
