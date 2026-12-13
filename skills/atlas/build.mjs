@@ -909,13 +909,18 @@ for (const f of files) {
 }
 console.log(`${files.length} files (${tables.size ? tables.size + " tables, " : ""}${Object.entries(langs).map(([k, v]) => `${v} ${k}`).join(", ")}), ${owner.size} placed, ${unowned.length} unplaced, ${data.edges.length} edges -> ${out}`);
 if (unowned.length) console.log("unplaced:\n  " + unowned.join("\n  "));
-if (bare.length) console.log(`no summary (add to "notes"): ${bare.length}\n  ` + bare.join("\n  "));
+if (bare.length) { // a big repo has thousands: there, only the 40 most connected (SKILL.md: write all of them under ~150 files)
+  const deg = new Map(); for (const e of data.edges) for (const x of [e.s, e.t]) deg.set(x, (deg.get(x) || 0) + e.w);
+  bare.sort((a, b) => (deg.get(fid(b)) || 0) - (deg.get(fid(a)) || 0) || a.localeCompare(b));
+  const shown = owner.size > 150 ? bare.slice(0, 40) : bare;
+  console.log(`no summary (add to "notes"): ${bare.length}${shown.length < bare.length ? `, the ${shown.length} most connected:` : ""}\n  ` + shown.join("\n  "));
+}
 if (warnings.length) console.log("warnings:\n  " + warnings.join("\n  "));
 if (history) { const ch = history.commits; console.log(`history: ${ch.length} commits${ch.length ? ` (${ch[0].d.slice(0, 10)} → ${ch[ch.length - 1].d.slice(0, 10)})` : ""}, ${ch.reduce((a, c) => a + c.files.length, 0)} file changes on the map, ${ch.reduce((a, c) => a + c.edges.add.length + c.edges.del.length, 0)} arrow changes, ${history.turns.length} agent turns, diffs ${history.diffs ? Math.round(fs.statSync(path.join(path.dirname(out), "diffs.json")).size / 1024) + " KB" : "off"}`); }
 console.log(source ? `source for Ask: ${source.full} files in full, ${source.outl} as outlines${source.left ? `, ${source.left} left out (over --source-kb)` : ""}, ${source.kb} KB${masked ? `, ${masked} secret-looking values masked` : ""}` : "source for Ask: off");
 if (args.includes("--summary")) {
   // connections between groups (files rolled up), strongest first: the check that the grouping tells a true story
-  const g = (id) => { let n = nodes.get(id); while (n.kind === "file") n = nodes.get(n.parent); return n.id; };
+  const g = (id) => { let n = nodes.get(id); while (n.kind === "file" || n.kind === "table") n = nodes.get(n.parent); return n.id; };
   const agg = new Map();
   for (const e of fileEdges.values()) { const a = g(e.s), b = g(e.t); if (a !== b) agg.set(a + " -> " + b, (agg.get(a + " -> " + b) || 0) + e.w); }
   console.log("connections:\n  " + [...agg].sort((x, y) => y[1] - x[1]).slice(0, 40).map(([k, w]) => `${k}  ${w}`).join("\n  "));

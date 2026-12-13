@@ -1,0 +1,47 @@
+// The build log: files with no summary are all listed in a small repo and only the 40 most connected in a big one,
+// and --summary counts an arrow to a table under the table's datastore.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const build = fileURLToPath(new URL("../skills/atlas/build.mjs", import.meta.url));
+
+function run(t, files, model, extra = []) {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-out-"));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  for (const [f, text] of Object.entries(files)) { fs.mkdirSync(path.join(repo, path.dirname(f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), text); }
+  fs.writeFileSync(path.join(repo, "model.json"), JSON.stringify({ name: "o", repo: ".", ...model }));
+  return execFileSync(process.execPath, [build, path.join(repo, "model.json"), "--no-history", "--out", path.join(repo, "atlas.html"), ...extra], { encoding: "utf8" });
+}
+const one = { root: { id: "w", kind: "world", name: "o", children: [{ id: "a", name: "A", paths: ["src/**"] }] } };
+const listed = (log) => log.split("no summary")[1].split("\n").slice(1).filter((l) => l.startsWith("  ")).length;
+
+test("a small repo lists every file with no summary", (t) => {
+  const log = run(t, Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`src/f${i}.js`, "export const x = 1;\n"])), one);
+  assert.match(log, /no summary \(add to "notes"\): 50\n/);
+  assert.equal(listed(log), 50);
+});
+
+test("a big repo lists only the 40 most connected files with no summary", (t) => {
+  const files = Object.fromEntries(Array.from({ length: 160 }, (_, i) => [`src/f${i}.js`, "export const x = 1;\n"]));
+  files["src/hub.js"] = "export const hub = 1;\n";
+  for (let i = 0; i < 5; i++) files[`src/f${i}.js`] = 'import { hub } from "./hub.js";\nexport const x = hub;\n';
+  const log = run(t, files, one);
+  assert.match(log, /no summary \(add to "notes"\): 161, the 40 most connected:\n {2}src\/hub\.js\n/);
+  assert.equal(listed(log), 40);
+});
+
+test("--summary counts an arrow to a table under its datastore", (t) => {
+  const log = run(t, {
+    "src/users.js": 'export const all = (db) => db.from("users").select();\n',
+    "db/schema.sql": "CREATE TABLE users (id bigint PRIMARY KEY);\n",
+  }, { root: { id: "w", kind: "world", name: "o", children: [
+    { id: "a", name: "A", paths: ["src/**"] },
+    { id: "db", kind: "datastore", tables: true, name: "DB", paths: ["db/**"] },
+  ] } }, ["--summary"]);
+  assert.match(log, /connections:\n {2}a -> db {2}\d+/);
+});

@@ -20,8 +20,9 @@ Files in this skill's folder (the base directory shown when this skill loads):
 
 ## Steps
 
-1. **Find the repo** (argument, or the current directory). If `<repo>/.atlas/model.json` exists, this is a
-   refresh: skip to step 4, then fix whatever the build reports (new files unplaced, groups now empty).
+1. **Find the repo** (argument, or the current directory). If `<repo>/.atlas/model.json` exists and groups by
+   meaning, this is a refresh: skip to step 4, then fix what the build reports (new files unplaced, groups now
+   empty). If its groups only copy folder names or have no summaries, keep its excludes and do step 3 again.
 2. **Survey, quickly.** List the folders with file counts, read the dependency manifest (package.json,
    build.gradle, pom.xml, pyproject/requirements), find entry points, routes and scheduled jobs, and grep for
    outside hosts (`https?://`), env var names (names only, never values), and DB clients. Read file headers
@@ -127,7 +128,8 @@ Hand-placed positions live in the viewer's browser storage. Rebuilding never mov
         "detect": { "packages": ["@ai-sdk/*"], "hosts": "api\\.openai\\.com", "text": "regex", "label": "API" } }
     ]}
   ]},
-  "links":  [{ "from": "members", "to": "web", "label": "HTTPS" },            // ids or repo paths ("to" may be a glob)
+  "links":  [{ "from": "members", "to": "web", "label": "HTTPS" },            // ids or repo paths ("to" may be a glob;
+                                                                             // each match gets "weight", default 10)
              { "from": "ext-stripe", "to": "app/api/stripe/route.ts", "label": "webhook" }],
   "labels": [{ "from": "app/**", "to": "db/**", "label": "SQL" },              // first matching rule names the arrow
              { "from": "app/**", "to": "lib/**", "contains": "use server", "label": "actions" }],
@@ -139,8 +141,9 @@ Hand-placed positions live in the viewer's browser storage. Rebuilding never mov
 `"idea://open?file={path}&line={line}"` for JetBrains). The default puts the repo's absolute local path in the
 page. For a page that will be published or shared, set `"editorUrl": ""`: the button goes away and so does the path.
 
-Kinds: `world` (the canvas), `actor`, `system`, `container`, `group` (default below containers), `datastore`,
-`outside`, `external`. Files are added automatically. In globs, `*` stays inside one folder and `**/` is any
+Kinds: `world` (the canvas), `actor`, `system`, `container`, `group`, `datastore`, `outside`, `external`. A box
+with no `kind` directly under the world is a `container`. Anywhere else it is a `group`, so give the containers
+inside a `system` their kind. Files are added automatically. In globs, `*` stays inside one folder and `**/` is any
 number of whole folders: `app/**/tag*` takes `app/models/tag.ts`, but not `app/jobs/fix_staged_users.ts`.
 Java/Kotlin package globs use dots:
 `"packages": ["software.amazon.awssdk.*"]`. Go
