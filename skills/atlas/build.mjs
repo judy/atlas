@@ -919,9 +919,12 @@ if (warnings.length) console.log("warnings:\n  " + warnings.join("\n  "));
 if (history) { const ch = history.commits; console.log(`history: ${ch.length} commits${ch.length ? ` (${ch[0].d.slice(0, 10)} → ${ch[ch.length - 1].d.slice(0, 10)})` : ""}, ${ch.reduce((a, c) => a + c.files.length, 0)} file changes on the map, ${ch.reduce((a, c) => a + c.edges.add.length + c.edges.del.length, 0)} arrow changes, ${history.turns.length} agent turns, diffs ${history.diffs ? Math.round(fs.statSync(path.join(path.dirname(out), "diffs.json")).size / 1024) + " KB" : "off"}`); }
 console.log(source ? `source for Ask: ${source.full} files in full, ${source.outl} as outlines${source.left ? `, ${source.left} left out (over --source-kb)` : ""}, ${source.kb} KB${masked ? `, ${masked} secret-looking values masked` : ""}` : "source for Ask: off");
 if (args.includes("--summary")) {
-  // connections between groups (files rolled up), strongest first: the check that the grouping tells a true story
+  // connections between groups (files rolled up), strongest first: the check that the grouping tells a true story.
+  // The page hides the arrows of a quiet group, or of a group in one, so those come last, with a mark.
   const g = (id) => { let n = nodes.get(id); while (n.kind === "file" || n.kind === "table") n = nodes.get(n.parent); return n.id; };
   const agg = new Map();
   for (const e of fileEdges.values()) { const a = g(e.s), b = g(e.t); if (a !== b) agg.set(a + " -> " + b, (agg.get(a + " -> " + b) || 0) + e.w); }
-  console.log("connections:\n  " + [...agg].sort((x, y) => y[1] - x[1]).slice(0, 40).map(([k, w]) => `${k}  ${w}`).join("\n  "));
+  const quiet = (id) => { for (let n = nodes.get(id); n; n = nodes.get(n.parent)) if (n.quiet) return true; return false; };
+  const rows = [...agg].map(([k, w]) => ({ k, w, q: k.split(" -> ").some(quiet) })).sort((x, y) => x.q - y.q || y.w - x.w);
+  console.log("connections:\n  " + rows.slice(0, 40).map(({ k, w, q }) => `${k}  ${w}${q ? "  (quiet)" : ""}`).join("\n  "));
 }

@@ -55,7 +55,8 @@ Files in this skill's folder (the base directory shown when this skill loads):
    ```
    Repeat until **0 unplaced** and no warnings you can't explain. Read the `connections` list. It should
    tell the story you meant: frontend → server → database, jobs → outside services. If a group connects to
-   everything, split it or make it quiet. If it connects to nothing, merge it.
+   everything, split it or make it quiet. If it connects to nothing, merge it. Connections marked "(quiet)" are
+   not on the page until a click.
 5. **Publish**, unless the model says `"publish": false` or the person asked for a local-only map (`/atlas local`,
    "don't publish", "keep it local"). In that case set `"publish": false` in the model so later runs remember it,
    skip this step, and give the file path to `<repo>/.atlas/atlas.html` instead. To publish, build the shared copy,

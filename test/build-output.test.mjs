@@ -54,3 +54,14 @@ test("a WebSocket URL reaches an outside service, as an HTTPS URL does", (t) => 
   assert.doesNotMatch(log, /"(speech|chat)" is never used/);
   assert.match(log, /"maps" is never used/);
 });
+
+test("--summary lists the connections of a quiet group last, with a mark", (t) => {
+  const log = run(t, {
+    "web/a.js": 'import "../lib/x.js";\nimport "../api/c.js";\n', "web/b.js": 'import "../lib/x.js";\nimport "../lib/y.js";\n',
+    "api/c.js": 'import "../lib/y.js";\n', "lib/x.js": "export const x = 1;\n", "lib/y.js": "export const y = 1;\n",
+  }, { root: { id: "w", kind: "world", name: "o", children: [
+    { id: "web", name: "Web", paths: ["web/**"] }, { id: "api", name: "API", paths: ["api/**"] },
+    { id: "shared", quiet: true, name: "Shared", children: [{ id: "lib", name: "Lib", paths: ["lib/**"] }] },
+  ] } }, ["--summary"]);
+  assert.match(log, /connections:\n {2}web -> api {2}1\n {2}web -> lib {2}3 {2}\(quiet\)\n {2}api -> lib {2}1 {2}\(quiet\)\n/);
+});
