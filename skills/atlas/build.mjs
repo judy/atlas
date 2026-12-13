@@ -579,7 +579,7 @@ for (const f of files) {
   for (const x of externals) {
     const d = x.detect;
     const byPkg_ = (d.packages || []).some((p) => external.some((k) => globRe(p).test(k)));
-    const byHost = d.hosts && new RegExp(`https?://[^\\s"'\`]*(${d.hosts})`).test(text);
+    const byHost = d.hosts && new RegExp(`(?:http|ws)s?://[^\\s"'\`]*(${d.hosts})`).test(text);
     const byText = d.text && new RegExp(d.text).test(text);
     if (byPkg_ || byHost || byText) { addEdge(fid(f), x.id, d.label || "HTTPS"); usedExternal.add(x.id); }
   }

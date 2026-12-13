@@ -1,5 +1,6 @@
 // The build log: files with no summary are all listed in a small repo and only the 40 most connected in a big one,
 // and --summary counts an arrow to a table under the table's datastore.
+// An outside service is used when the code has its host in an http(s) or ws(s) URL.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -44,4 +45,12 @@ test("--summary counts an arrow to a table under its datastore", (t) => {
     { id: "db", kind: "datastore", tables: true, name: "DB", paths: ["db/**"] },
   ] } }, ["--summary"]);
   assert.match(log, /connections:\n {2}a -> db {2}\d+/);
+});
+
+test("a WebSocket URL reaches an outside service, as an HTTPS URL does", (t) => {
+  const hosts = ["speech", "chat", "maps"].map((h) => ({ id: h, kind: "external", name: h, detect: { hosts: `${h}\\.example\\.com` } }));
+  const log = run(t, { "src/a.js": 'new WebSocket("wss://speech.example.com/v1");\nfetch("https://chat.example.com");\nconst host = "maps.example.com";\n' },
+    { root: { id: "w", kind: "world", name: "o", children: [{ id: "a", name: "A", paths: ["src/**"] }, ...hosts] } });
+  assert.doesNotMatch(log, /"(speech|chat)" is never used/);
+  assert.match(log, /"maps" is never used/);
 });

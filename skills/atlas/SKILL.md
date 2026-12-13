@@ -25,7 +25,7 @@ Files in this skill's folder (the base directory shown when this skill loads):
    empty). If its groups only copy folder names or have no summaries, keep its excludes and do step 3 again.
 2. **Survey, quickly.** List the folders with file counts, read the dependency manifest (package.json,
    build.gradle, pom.xml, pyproject/requirements), find entry points, routes and scheduled jobs, and grep for
-   outside hosts (`https?://`), env var names (names only, never values), and DB clients. Read file headers
+   outside hosts (`https?://`, `wss?://`), env var names (names only, never values), and DB clients. Read file headers
    where names don't explain themselves. For a large repo, sample: you need the shape, not every line.
 3. **Write `<repo>/.atlas/model.json`** (schema below). This is the work. Get it right:
    - **Group by meaning, not by folder.** "Loan rules: who can borrow what" beats "lib/". A group can
