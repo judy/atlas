@@ -744,6 +744,10 @@ async function changeContext(id) {
 // about, most-connected files first, within ASK_CHARS (about 15k tokens). Full files take up to 3/4 of that;
 // the rest go as outlines (their declarations), and anything left over is only named.
 const ASK_CHARS = 60000;
+// A full file that does not fit goes as its declaration lines. This is a short copy of the build's DECL lists
+// (build.mjs, and RUBY_DECL in ruby.mjs), which give the other files their outlines. A keyword argument (class: "x")
+// is not a declaration.
+const OUTLINE = /^\s*(?:export|async|function|class|interface|type|def|public|private|protected|fun|val|const|module|func|fn|impl|struct|enum|has_many|has_one|belongs_to|has_and_belongs_to_many|scope|validates?|include|extend|attr_(?:reader|writer|accessor)|(?:before|after|around)_\w+)\b(?!:)/;
 let srcData, srcLoad;
 const loadSource = () => srcLoad ??= (D.source ? fetch(D.source).then((r) => r.json()).catch(() => null) : Promise.resolve(null)).then((d) => (srcData = d));
 const degree = new Map();
@@ -763,7 +767,7 @@ async function codeContext(id, budget) {
   for (const f of picks) {
     const p = N.get(f).path, s = src[p]; if (!s) { named.push(p); continue; }
     if (s.t && s.t.length <= fullLeft && s.t.length <= left) { parts.push(`=== ${p} (full) ===\n${s.t}`); fullLeft -= s.t.length; left -= s.t.length; full++; continue; }
-    const o = (s.o ?? s.t.split("\n").filter((l) => /^\s*(export|async|function|class|interface|type|def|public|private|protected|fun|val|const)\b/.test(l)).join("\n")).split("\n").slice(0, olines).map((l) => l.slice(0, 140)).join("\n");
+    const o = (s.o ?? s.t.split("\n").filter((l) => OUTLINE.test(l)).join("\n")).split("\n").slice(0, olines).map((l) => l.slice(0, 140)).join("\n");
     if (o && o.length + 40 <= left) { parts.push(`=== ${p} (outline: declarations only) ===\n${o}`); left -= o.length + 40; outl++; }
     else named.push(p);
   }

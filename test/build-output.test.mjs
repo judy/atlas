@@ -1,5 +1,5 @@
 // The build log: files with no summary are all listed in a small repo and only the 40 most connected in a big one,
-// and --summary counts an arrow to a table under the table's datastore.
+// --summary counts an arrow to a table under the table's datastore, and a "tables" entry with no table is a warning.
 // An outside service is used when the code has its host in an http(s) or ws(s) URL.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -36,6 +36,17 @@ test("a big repo lists only the 40 most connected files with no summary", (t) =>
   assert.equal(listed(log), 40);
 });
 
+test("a Rails file with only a line from conventions is listed with it, until it has a note", (t) => {
+  const files = { "src/app/models/user.rb": "class User < ApplicationRecord\nend\n", "src/app/helpers/x_helper.rb": "module XHelper\n  def x = User.first\nend\n",
+    "src/app/models/post.rb": "# One post.\nclass Post < ApplicationRecord\nend\n", "db/schema.rb": 'ActiveRecord::Schema.define do\n  create_table "users" do |t|\n  end\nend\n' };
+  const list = (log) => (log.split("only a line from conventions (a note replaces it): ")[1] || "").split("\n").slice(0, 3);
+  assert.deepEqual(list(run(t, files, { ...one, root: { ...one.root, children: [...one.root.children, { id: "db", kind: "datastore", tables: true, name: "DB", paths: ["db/**"] }] } })),
+    ["3", "  src/app/models/user.rb: Model for the users table", "  src/app/helpers/x_helper.rb: Helpers: x"]); // the most connected first
+  assert.deepEqual(list(run(t, files, { ...one, notes: { "models/user.rb": "A person who signs in." } })).slice(0, 2), ["1", "  src/app/helpers/x_helper.rb: Helpers: x"]);
+  const log = run(t, Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`src/app/helpers/h${i}_helper.rb`, `module H${i}Helper\n  def h${i}; end\nend\n`])), one);
+  assert.match(log, /\(a note replaces it\): 50, the 40 most connected:\n(?: {2}\S+: Helpers: h\d+\n){40}(?! )/);
+});
+
 test("--summary counts an arrow to a table under its datastore", (t) => {
   const log = run(t, {
     "src/users.js": 'export const all = (db) => db.from("users").select();\n',
@@ -45,6 +56,21 @@ test("--summary counts an arrow to a table under its datastore", (t) => {
     { id: "db", kind: "datastore", tables: true, name: "DB", paths: ["db/**"] },
   ] } }, ["--summary"]);
   assert.match(log, /connections:\n {2}a -> db {2}\d+/);
+});
+
+test("a tables entry that matches no table is a warning", (t) => {
+  const log = run(t, { "src/a.js": "export const x = 1;\n", "db/schema.sql": "CREATE TABLE users (id bigint);\nCREATE TABLE chat_rooms (id bigint);\n" },
+    { root: { id: "w", kind: "world", name: "o", children: [{ id: "a", name: "A", paths: ["src/**"] },
+      { id: "db", kind: "datastore", tables: true, name: "DB" }, { id: "chat", kind: "datastore", tables: ["chat_*", "chats_*"], name: "Chat" }] } });
+  assert.match(log, /"tables" entry "chats_\*" of "chat" matches no table/);
+  assert.doesNotMatch(log, /entry "chat_\*"/);
+  assert.doesNotMatch(log, /in no "tables" list/);
+});
+
+test("tables that no list names are a warning when no datastore has tables: true", (t) => {
+  const log = run(t, { "src/a.js": "export const x = 1;\n", "db/schema.sql": "CREATE TABLE users (id bigint);\nCREATE TABLE chat_rooms (id bigint);\n" },
+    { root: { id: "w", kind: "world", name: "o", children: [{ id: "a", name: "A", paths: ["src/**"] }, { id: "chat", kind: "datastore", tables: ["chat_*"], name: "Chat" }] } });
+  assert.match(log, /1 table in no "tables" list went to "chat": users/);
 });
 
 test("a WebSocket URL reaches an outside service, as an HTTPS URL does", (t) => {

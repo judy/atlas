@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { makeRuby, isRails, RUBY_EXTS, RUBY_DECL } from "./ruby.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -22,7 +23,7 @@ const outArg = args.indexOf("--out");
 const out = outArg > -1 ? path.resolve(args[outArg + 1]) : path.join(modelDir, "atlas.html");
 
 const globRe = (g) => new RegExp("^" + g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\//g, "\u0001").replace(/\*\*/g, "\u0000").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\u0001/g, "(?:.*/)?").replace(/\u0000/g, ".*") + "$"); // "**/" is any number of whole folders
-const LANG = { ".ts": "js", ".tsx": "js", ".mts": "js", ".cts": "js", ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".gjs": "js", ".gts": "js", ".java": "jvm", ".kt": "jvm", ".cls": "jvm", ".trigger": "jvm", ".py": "py", ".c": "cpp", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".h": "cpp", ".hh": "cpp", ".hpp": "cpp", ".hxx": "cpp", ".ipp": "cpp", ".go": "go", ".rs": "rs" };
+const LANG = { ".ts": "js", ".tsx": "js", ".mts": "js", ".cts": "js", ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".gjs": "js", ".gts": "js", ".java": "jvm", ".kt": "jvm", ".cls": "jvm", ".trigger": "jvm", ".py": "py", ".c": "cpp", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".h": "cpp", ".hh": "cpp", ".hpp": "cpp", ".hxx": "cpp", ".ipp": "cpp", ".go": "go", ".rs": "rs", ...Object.fromEntries(RUBY_EXTS.map((x) => [x, "rb"])) };
 // Salesforce Apex reads like Java. .cls is also LaTeX's class file, so Apex only counts inside classes/ (and triggers/).
 const APEX_DIR = { ".cls": "classes", ".trigger": "triggers" };
 const isApex = (f) => { const d = APEX_DIR[path.extname(f)]; return !!d && f.split("/").slice(0, -1).includes(d); };
@@ -62,10 +63,15 @@ for (const f of files) {
   const rule = leafRules.find((r) => r.res.some((re) => re.test(f)));
   if (rule) owner.set(f, rule.id); else unowned.push(f);
 }
+// Ruby: constants, requires, associations, routes, templates and ActiveRecord tables (see ruby.mjs). Only for a Rails
+// repo or Ruby files on the map: a Gemfile or one stray .rb file says nothing about the rest of a repo.
+const ruby = isRails(repo, files) || [...owner.keys()].some((f) => langOf(f) === "rb") ? makeRuby({ repo, files, src }) : null;
 
-// 3. Imports, per language. Each returns { local: [file], external: [package-ish name] }.
+// 3. Imports, per language. Each returns { local: [file], external: [package-ish name] }, and labels: Map(file -> label)
+// when a convention names the link (Rails: "renders", "routes").
 // JS/TS: relative paths, then the "paths" aliases and "baseUrl" of the file's nearest tsconfig.json and the configs
-// it extends, so each app in a monorepo resolves through its own (default "@/" -> repo root), then workspace packages.
+// it extends, so each app in a monorepo resolves through its own (default "@/" -> repo root), then the pins of a Rails
+// config/importmap.rb, then workspace packages.
 // An alias key ending in "*" matches a prefix, any other key only itself; the longest key wins.
 // Comments are stripped outside strings only: path keys such as "@app/*" hold "/*".
 const readJsonc = (rel) => JSON.parse(fs.readFileSync(path.join(repo, rel), "utf8").replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, str) => str ?? "").replace(/,(\s*[}\]])/g, "$1"));
@@ -131,7 +137,8 @@ function jsImports(f, text) {
     if (hit === null) external.push(s.startsWith("@") ? s.split("/").slice(0, 2).join("/") : s.split("/")[0]);
     else if (hit) local.push(hit);
   }
-  return { local, external };
+  const rails = ruby?.jsLinks(f, text); // Rails: the Action Cable channels a script subscribes to (see ruby.mjs)
+  return { local: [...local, ...(rails?.keys() ?? [])], external, labels: rails };
 }
 // TypeScript ESM imports name the compiled file: "./util.js" for util.ts.
 const TS_OF = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
@@ -149,7 +156,7 @@ function jsTarget(f, s) {
     ours = true;
   }
   if (baseUrl !== null) { const hit = fileAt(path.posix.normalize(path.posix.join(baseUrl, s))); if (hit) return hit; }
-  return packageTarget(s) ?? (ours ? "" : null);
+  return ruby?.jsModule(f, s) ?? packageTarget(s) ?? (ours ? "" : null); // Rails: config/importmap.rb pins (see ruby.mjs)
 }
 // Workspace packages: an import by the name in one of the repo's package.json files goes to that package's source.
 const workspace = new Map();
@@ -387,11 +394,12 @@ function goImports(f, text) {
   for (const x of goPkgs.get(me.dir) || []) if (x.f !== f && x.pkg === me.pkg && [...x.names].some((n) => words.has(n))) local.add(x.f);
   return { local: [...local].filter((x) => x !== f), external };
 }
-const importsOf = { js: jsImports, jvm: jvmImports, py: pyImports, cpp: cppImports, go: goImports, rs: rsImports };
+const importsOf = { js: jsImports, jvm: jvmImports, py: pyImports, cpp: cppImports, go: goImports, rs: rsImports, rb: ruby?.imports };
 const scanImports = (f, text) => importsOf[langOf(f)]?.(f, text) ?? { local: [], external: [] };
 
 // 3b. Tables: read from Drizzle (pgTable/mysqlTable/sqliteTable), JPA @Entity classes, SQL CREATE TABLE and Prisma models.
 // Each table: { name, columns: [{ n, t, k: "pk"|"fk"|"" }], refs: [table], file, sym (the code name that points at it) }.
+// A foreign-key column also has `to`, its table, until the refs are normalised.
 const snake = (x) => x.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
 function topLevel(body) { // split "a: x(), b: y({..})" at depth-0 commas, ignoring strings and comments
   const parts = []; let d = 0, cur = "", q = null;
@@ -412,8 +420,14 @@ function block(text, open) { // the text between the bracket at `open` and its m
   for (let i = open; i < text.length; i++) { if ("({[".includes(text[i])) d++; if (")}]".includes(text[i]) && --d === 0) return text.slice(open + 1, i); }
   return "";
 }
+// Tables are keyed by name, or "<db>.<name>" for a database other than the primary one (Rails: db/<db>_schema.rb).
 const tables = new Map();
-const addTable = (t) => { if (!tables.has(t.name)) tables.set(t.name, t); else { const o = tables.get(t.name); for (const c of t.columns) if (!o.columns.some((x) => x.n === c.n)) o.columns.push(c); o.refs.push(...t.refs); } };
+const tkey = (db, name) => (db && db !== "primary" ? `${db}.${name}` : name);
+const addTable = (t) => {
+  const k = tkey(t.db, t.name);
+  if (!tables.has(k)) tables.set(k, { ...t, key: k });
+  else { const o = tables.get(k); for (const c of t.columns) { const x = o.columns.find((y) => y.n === c.n); if (!x) o.columns.push(c); else if (!x.k && c.k) Object.assign(x, { k: c.k, to: c.to }); } o.refs.push(...t.refs.filter((r) => !o.refs.includes(r))); }
+};
 for (const f of files) {
   const text = src.get(f);
   if (langOf(f) === "js") for (const m of text.matchAll(/export\s+const\s+(\w+)\s*=\s*(?:pg|mysql|sqlite)Table\(\s*["'`](\w+)["'`]\s*,\s*\{/g)) {
@@ -422,7 +436,7 @@ for (const f of files) {
       const c = part.match(/^(\w+)\s*:\s*(\w+)\s*\(\s*(?:["'`](\w+)["'`])?/); if (!c) continue;
       const r = part.match(/references\(\s*\(\)\s*(?::\s*\w+\s*)?=>\s*(\w+)\./);
       if (r) refs.push(r[1]);
-      cols.push({ n: c[3] || snake(c[1]), t: c[2].replace(/Enum$/, " enum"), k: /primaryKey\(/.test(part) ? "pk" : r ? "fk" : "" });
+      cols.push({ n: c[3] || snake(c[1]), t: c[2].replace(/Enum$/, " enum"), k: /primaryKey\(/.test(part) ? "pk" : r ? "fk" : "", to: r?.[1] });
     }
     addTable({ name: m[2], columns: cols, refs, file: f, sym: m[1], symRefs: true });
   }
@@ -451,41 +465,46 @@ for (const f of files) {
     addTable({ name, columns: cols, refs, file: f, sym: cls, entity: true });
   }
 }
-// SQL migrations and Prisma schemas live outside the code files, so walk for them separately.
-const schemaFiles = [];
+// SQL migrations, Prisma schemas and Rails db/ files live outside the code files, so walk for them separately. In a Rails
+// repo, read the schema and the migrations even if the model excludes db/: that keeps them off the map, not the tables.
+const schemaFiles = [], rubyDbFiles = [];
 (function walk(dir) {
   for (const e of fs.readdirSync(path.join(repo, dir), { withFileTypes: true })) {
     const rel = dir ? `${dir}/${e.name}` : e.name;
-    if (e.name.startsWith(".") || SKIP.includes(e.name) || exclude.some((r) => r.test(rel) || r.test(rel + "/"))) continue;
-    if (e.isDirectory()) walk(rel); else if (/\.(sql|prisma)$/.test(e.name)) schemaFiles.push(rel);
+    if (e.name.startsWith(".") || SKIP.includes(e.name) || (exclude.some((r) => r.test(rel) || r.test(rel + "/")) && !ruby?.dbWalk(rel))) continue;
+    if (e.isDirectory()) { walk(rel); continue; }
+    if (/\.(sql|prisma)$/.test(e.name)) schemaFiles.push(rel);
+    if (ruby?.dbFile(rel)) rubyDbFiles.push(rel);
   }
 })("");
+const sqlDb = (f) => ruby?.dbFile(f)?.db; // Rails: db/<name>_structure.sql
 const sqlKeys = []; // keys set apart from their column: a table-level PRIMARY KEY (…), or pg_dump's ALTER TABLE … ADD … KEY
 for (const f of schemaFiles.sort()) {
   const text = fs.readFileSync(path.join(repo, f), "utf8");
-  if (f.endsWith(".sql")) for (const m of text.matchAll(/create\s+table\s+(?:if\s+not\s+exists\s+)?(?:["`]?\w+["`]?\.)?["`]?(\w+)["`]?\s*\(/gi)) {
-    const cols = [], refs = [];
+  if (f.endsWith(".sql")) for (const m of text.matchAll(/create\s+(?:virtual\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:["`]?(\w+)["`]?\.)?["`]?(\w+)["`]?\s*(?:using\s+\w+\s*)?\(/gi)) { // [schema.]name
+    const cols = [], refs = [], virtual = /^create\s+virtual/i.test(m[0]);
     for (const raw of topLevel(block(text, m.index + m[0].length - 1))) {
       const part = raw.replace(/--[^\n]*/g, "").trim();
+      if (virtual) { if (/^["`]?\w+["`]?(\s+\w+)*$/.test(part)) cols.push({ n: part.match(/\w+/)[0], t: "", k: "" }); continue; } // USING fts5(body, tokenize = 'porter')
       const r = part.match(/references\s+(?:["`]?\w+["`]?\.)?["`]?(\w+)/i); if (r) refs.push(r[1]);
       // table-level keys: [CONSTRAINT x] PRIMARY KEY (a, b), [CONSTRAINT x] FOREIGN KEY (a) REFERENCES t
       const key = part.match(/^(?:constraint\s+["`]?\w+["`]?\s+)?(primary|foreign)\s+key\s*\(([^)]*)\)/i);
-      if (key) for (const column of key[2].split(",").map((x) => x.trim().replace(/["`]/g, ""))) sqlKeys.push({ table: m[1], column, pk: /^p/i.test(key[1]) });
+      if (key) for (const column of key[2].split(",").map((x) => x.trim().replace(/["`]/g, ""))) sqlKeys.push({ table: tkey(sqlDb(f), m[2]), column, pk: /^p/i.test(key[1]), to: r?.[1] });
       if (/^(constraint|primary\s+key|foreign\s+key|unique|check|exclude)\b/i.test(part)) continue;
       // a MySQL index line: KEY `idx` (`col`), FULLTEXT KEY …, INDEX (col). A column named "key" has a type instead.
       if (/^(?:key|index|fulltext|spatial)\b(?:\s+(?:key|index)\b)?(?:\s+["`]?\w+["`]?)?\s*\(\s*["`]?[a-z_]/i.test(part)) continue;
       const c = part.match(/^["`]?(\w+)["`]?\s+([\s\S]+)$/); if (!c) continue;
       // the whole type, up to the first constraint word: "character varying(255) NOT NULL" -> "character varying(255)"
       const type = c[2].replace(/\s+(?:not\s+null|null|default|primary\s+key|references|constraint|unique|check|generated|collate|auto_increment|autoincrement|identity)\b[\s\S]*$/i, "").replace(/\s+/g, " ").trim();
-      cols.push({ n: c[1], t: type.toLowerCase(), k: /primary\s+key/i.test(part) ? "pk" : r ? "fk" : "" });
+      cols.push({ n: c[1], t: type.toLowerCase(), k: /primary\s+key/i.test(part) ? "pk" : r ? "fk" : "", to: r?.[1] });
     }
-    addTable({ name: m[1], columns: cols, refs, file: f, sql: true });
+    addTable({ name: m[2], columns: cols, refs, file: f, sql: true, db: sqlDb(f), schema: m[1] });
   }
   const alter = /alter\s+table\s+(?:only\s+)?(?:if\s+exists\s+)?(?:["`]?\w+["`]?\.)?["`]?(\w+)["`]?\s+add\s+(?:constraint\s+["`]?\w+["`]?\s+)?(foreign|primary)\s+key\s*\(([^)]*)\)(?:\s*references\s+(?:["`]?\w+["`]?\.)?["`]?(\w+))?/gi;
   if (f.endsWith(".sql")) for (const m of text.matchAll(alter)) {
     const cols = m[3].split(",").map((x) => x.trim().replace(/["`]/g, ""));
-    if (m[2].toLowerCase() === "primary") for (const column of cols) sqlKeys.push({ table: m[1], column, pk: true });
-    else if (m[4]) sqlKeys.push({ table: m[1], column: cols[0], to: m[4] });
+    if (m[2].toLowerCase() === "primary") for (const column of cols) sqlKeys.push({ table: tkey(sqlDb(f), m[1]), column, pk: true });
+    else if (m[4]) sqlKeys.push({ table: tkey(sqlDb(f), m[1]), column: cols[0], to: m[4] });
   }
   if (f.endsWith(".prisma")) for (const m of text.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm)) {
     const cols = [], refs = [];
@@ -502,12 +521,21 @@ for (const k of sqlKeys) {
   const t = tables.get(k.table); if (!t) continue;
   const c = t.columns.find((x) => x.n === k.column);
   if (k.pk) { if (c) c.k = "pk"; continue; }
-  if (k.to) t.refs.push(k.to); // a FOREIGN KEY inside CREATE TABLE already gave its table to refs
-  if (c && c.k !== "pk") c.k = "fk";
+  t.refs.push(k.to);
+  if (c && c.k !== "pk") Object.assign(c, { k: "fk", to: k.to });
 }
-// refs can name a table, a Drizzle variable or a JPA/Prisma class: normalise to table names
+// Ruby: schema.rb dumps, annotate comments, and the migrations of a database with no dump (see ruby.mjs)
+if (ruby) for (const t of ruby.tables(rubyDbFiles)) addTable(t);
+// refs can name a table (of the same database, else the primary one), a Drizzle variable or a JPA/Prisma class:
+// normalise to table keys. A table has no arrow to itself, so a foreign key to its own table says "→ self".
 const bySym = new Map([...tables.values()].filter((t) => t.sym).map((t) => [t.sym, t.name]));
-for (const t of tables.values()) t.refs = [...new Set(t.refs.map((r) => (tables.has(r) ? r : bySym.get(r))).filter((r) => r && r !== t.name))];
+for (const t of tables.values()) {
+  const keyOf = (r) => (tables.has(tkey(t.db, r)) ? tkey(t.db, r) : tables.has(r) ? r : bySym.get(r));
+  for (const c of t.columns) { if (c.k === "fk" && c.to && keyOf(c.to) === t.key) c.t = "→ self"; delete c.to; }
+  t.refs = [...new Set(t.refs.map(keyOf).filter((r) => r && r !== t.key))];
+}
+// Ruby: each ActiveRecord model finds its table, and its associations add foreign keys (refs that are table keys)
+if (ruby) for (const t of ruby.modelTables(tables)) addTable(t);
 
 // 4. A file's own summary: its opening comment or docstring, first sentence.
 // Legal banners are skipped whatever their first word ("ACME CONFIDENTIAL … Copyright (c) …"), but a summary that just
@@ -524,6 +552,7 @@ function summaryOf(f, text) {
   let body = text.replace(/^\s*(["']use (client|server)["'];?\s*)/, "");
   if (langOf(f) === "js") body = body.replace(/^\s*import[\s\S]*?from\s*["'][^"']+["'];?|^\s*import\s*["'][^"']+["'];?/gm, "");
   else if (langOf(f) === "rs") body = body.replace(/^\s*#!?\[[^\n]*\]\s*$/gm, "").replace(/^\s*(pub\s+)?(use|mod|extern\s+crate)\s[^;{]*;\s*$/gm, "");
+  else if (langOf(f) === "rb") body = ""; // ruby.mjs reads the comment
   else if (langOf(f) === "go") body = body.replace(/^\/\/(go:build|\s*\+build|\s*Code generated)[^\n]*$/gm, "").replace(/^import\s*\([^)]*\)/m, "").replace(/^\s*(package|import)\s[^\n]*$/gm, "");
   else body = body.replace(/^\s*(package|import|from)\s[^\n]*$/gm, "").replace(/^#![^\n]*$/m, "");
   // The run of comments at the top (annotations between them allowed), up to the first code.
@@ -539,8 +568,8 @@ function summaryOf(f, text) {
   const first = (t) => { const dot = t.search(/[.!?](\s|$)/); return dot > 15 ? t.slice(0, dot + 1) : t; };
   // Judged on the sentence that would show: a real summary may credit someone's MIT code further down.
   // Banners say so up front; a description that credits ported code mid-sentence keeps its place.
-  const skip = (t) => BANNER.test(first(t).slice(0, 60)) || DIRECTIVE.test(t) || summaryIgnore?.test(first(t));
-  let s = "";
+  const skip = (t) => BANNER.test(first(t).slice(0, 60)) || DIRECTIVE.test(t) || summaryIgnore?.test(first(t)) || ruby?.boilerplate(t); // Rails: text that `rails new` writes
+  let s = langOf(f) === "rb" ? ruby.summary(f, text, skip) : ""; // the doc comment, or a line from Rails conventions
   // A doc tag says what the file is for: @description (ApexDoc, JSDoc), @file / @fileoverview / @overview.
   for (const ls of blocks) {
     const i = ls.findIndex((l) => DOC_TAG.test(l));
@@ -574,8 +603,8 @@ const labelFor = (from, to) => { for (const r of model.labels || []) if (globRe(
 const usedExternal = new Set();
 for (const f of files) {
   if (!owner.has(f)) continue;
-  const text = src.get(f), { local, external } = scanImports(f, text);
-  for (const r of local) if (owner.has(r)) addEdge(fid(f), fid(r), labelFor(f, r));
+  const text = src.get(f), { local, external, labels } = scanImports(f, text);
+  for (const r of local) if (owner.has(r)) addEdge(fid(f), fid(r), labels?.get(r) || labelFor(f, r)); // a convention's label (routes, renders) wins
   for (const x of externals) {
     const d = x.detect;
     const byPkg_ = (d.packages || []).some((p) => external.some((k) => globRe(p).test(k)));
@@ -612,6 +641,7 @@ for (const f of files) {
     for (const t of tables.values()) if (t.entity && t.file === f) addEdge(fid(f), tid(t.name), "maps");
     for (const [r, name] of repoOf) if (new RegExp(`\\b${r}\\b`).test(text) && tables.get(name).file !== f) addEdge(fid(f), tid(name), "JPA");
   }
+  if (langOf(f) === "rb") for (const [k, label] of ruby.tableLinks(f, text)) addEdge(fid(f), tid(k), label); // a model maps its table; SQL in strings names tables
 }
 const refOf = (r) => (nodes.has(r) ? r : fileSet.has(r) ? fid(r) : null);
 const warnings = [];
@@ -627,6 +657,7 @@ const noteFor = (f) => { for (const [k, v] of Object.entries(model.notes || {}))
 // 6. File nodes under their groups; counts bubble up.
 // A file box is named by its path inside the group's common folder, as long as that's short (4 parts, 32 characters).
 // Longer paths shrink to folder + name, or the class name alone for JVM/Apex files (Module/src/main/java/com/acme/…).
+// Ruby class files go by their constant and templates by their view path instead (ruby.mjs names).
 // Only clashing names reach further up, with "…" for what's skipped: "webapp/…/Startup". The JVM layout folders
 // (src/main/java) never count, generic names (index, page, route, __init__) keep their folder, and a prefix every top-level module shares
 // ("OrderService-") is dropped. The full path stays in the tooltip.
@@ -644,6 +675,7 @@ const segsOf = (f) => {
 const SHORT = { parts: 4, chars: 32 };
 const JVM_FILE = /\.(java|kt|scala|groovy|cls|trigger)$/; // the class name is the identity: no folder unless it clashes
 function fileNames(list) {
+  const name = ruby ? ruby.names(list) : new Map(), byTail = new Map(); // Ruby: constants and view paths (ruby.mjs)
   const segs = new Map(list.map((f) => [f, segsOf(f)]));
   // folders every file in the group shares are left out, as before
   let common = Infinity;
@@ -660,8 +692,7 @@ function fileNames(list) {
     while (t > 1 && t < s.length && /^[[(@]/.test(s[s.length - t])) t++; // keep [param], (group), @slot folders with their parent
     return t;
   };
-  const name = new Map(), byTail = new Map();
-  for (const [f, s] of segs) { const t = tailOf(s, f), k = s.slice(-t).join("/"); name.set(f, k); (byTail.get(k) || byTail.set(k, []).get(k)).push([f, s, t]); }
+  for (const [f, s] of segs) if (!name.has(f)) { const t = tailOf(s, f), k = s.slice(-t).join("/"); name.set(f, k); (byTail.get(k) || byTail.set(k, []).get(k)).push([f, s, t]); }
   for (const [k, clash] of byTail) {
     if (clash.length < 2) continue;
     for (const [f, s, t] of clash) {
@@ -690,22 +721,39 @@ for (const [g, list] of byGroup) {
   }
   if (pre) nodes.get(g).paths = [pre];
 }
+// Each table goes to a datastore. A "tables" list takes tables by name ("chat_*"), by schema file ("db/old/*.sql") or
+// by database ("reporting"). The name wins over the file, and the file over the database; then the first datastore in
+// the model wins. "tables": true takes the rest. The name of a database is never read as a table name.
 if (tables.size) {
   const stores = [...nodes.values()].filter((n) => n.kind === "datastore");
-  const store = stores.find((n) => model.tables === n.id) || stores.find((n) => (findModel(n.id) || {}).tables) || stores[0];
-  if (!store) warnings.push(`${tables.size} tables found but the model has no datastore to put them in`);
+  const want = (n) => (findModel(n.id) || {}).tables;
+  const fallback = stores.find((n) => model.tables === n.id) || stores.find((n) => want(n) === true) || stores.find((n) => want(n)) || stores[0];
+  const all = [...tables.values()], dbs = new Set(all.map((t) => t.db || "primary"));
+  const matches = [(x, t) => !dbs.has(x) && globRe(x).test(t.name), (x, t) => globRe(x).test(t.file), (x, t) => x === (t.db || "primary")];
+  const listOf = (n) => (want(n) && want(n) !== true ? [].concat(want(n)) : []);
+  const storeOf = (t) => matches.map((hit) => stores.find((n) => listOf(n).some((x) => hit(x, t)))).find(Boolean);
+  for (const n of stores) for (const x of listOf(n)) if (!all.some((t) => matches.some((hit) => hit(x, t)))) warnings.push(`"tables" entry "${x}" of "${n.id}" matches no table`);
+  const rest = all.filter((t) => !storeOf(t));
+  if (rest.length && fallback && model.tables !== fallback.id && listOf(fallback).length)
+    warnings.push(`${rest.length} table${rest.length > 1 ? "s" : ""} in no "tables" list went to "${fallback.id}": ${rest.slice(0, 5).map((t) => t.name).join(", ")}${rest.length > 5 ? ", …" : ""}`);
+  if (!fallback) warnings.push(`${tables.size} tables found but the model has no datastore to put them in`);
   else {
-    const own = [...nodes.values()].filter((n) => n.parent === store.id && n.kind === "file");
-    if (own.length) {
-      const cid = store.id + "-code";
-      nodes.set(cid, { id: cid, parent: store.id, name: "Schema code", summary: "Table definitions and the database client", kind: "group", depth: store.depth + 1, paths: store.paths });
-      for (const n of own) { n.parent = cid; n.depth++; }
+    const placedIn = new Map(); // store id -> its tables
+    for (const t of all) { const s = storeOf(t) || fallback; (placedIn.get(s.id) || placedIn.set(s.id, []).get(s.id)).push(t); }
+    for (const [id, list] of placedIn) {
+      const store = nodes.get(id);
+      const own = [...nodes.values()].filter((n) => n.parent === store.id && n.kind === "file");
+      if (own.length) {
+        const cid = store.id + "-code";
+        nodes.set(cid, { id: cid, parent: store.id, name: "Schema code", summary: "Table definitions and the database client", kind: "group", depth: store.depth + 1, paths: store.paths });
+        for (const n of own) { n.parent = cid; n.depth++; }
+      }
+      for (const t of list) {
+        nodes.set(tid(t.key), { id: tid(t.key), parent: store.id, name: t.name, summary: t.db && t.db !== "primary" ? `In the ${t.db} database` : "", kind: "table", columns: t.columns, path: t.file, depth: store.depth + 1 });
+        for (const r of t.refs) addEdge(tid(t.key), tid(r), "", 2);
+      }
+      store.tables = list.length;
     }
-    for (const t of tables.values()) {
-      nodes.set(tid(t.name), { id: tid(t.name), parent: store.id, name: t.name, summary: "", kind: "table", columns: t.columns, path: t.file, depth: store.depth + 1 });
-      for (const r of t.refs) addEdge(tid(t.name), tid(r), "", 2);
-    }
-    store.tables = tables.size;
   }
 }
 // a file that reaches named tables doesn't also need an arrow to the schema file that declares them
@@ -841,11 +889,15 @@ const SECRET_RES = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@\/"'`]+:[^\s@\/"'`]+@/gi,
 ];
-const SECRET_KV = /((?<![a-z])(?:api[_-]?key|secret|token|passw(?:or)?d|private[_-]?key|client[_-]?secret|auth)[\w-]*["'`]?\s*[:=]\s*)(["'`])([^"'`\s]{8,})\2/gi;
+const SECRET_KV = /((?<![a-z])(?:api[_-]?key|secret|token|passw(?:or)?d|private[_-]?key|client[_-]?secret|auth)[\w-]*["'`]?\s*(?:=>|[:=])\s*)(["'`])([^"'`\s]{8,})\2/gi;
 let masked = 0;
+// A "key" => "value" pair (Ruby, PHP, Perl) counts only for a whole string or symbol key, and not for a Rails route
+// target: get "password/:token" => "passwords#edit" is not a secret.
+const ROUTE_TARGET = /^[\w/]+#\w+$/;
+const keepKV = (k, v, at, t) => /^(process\.env|import\.meta|\$\{)/.test(v) || (/=>\s*$/.test(k) && (!/(^|[\s,{([])["'`:]$/.test(t.slice(Math.max(0, at - 2), at)) || ROUTE_TARGET.test(v)));
 function redact(t) {
   for (const re of SECRET_RES) t = t.replace(re, () => (masked++, "[secret removed]"));
-  return t.replace(SECRET_KV, (m, k, q, v) => (/^(process\.env|import\.meta|\$\{)/.test(v) ? m : (masked++, `${k}${q}[secret removed]${q}`)));
+  return t.replace(SECRET_KV, (m, k, q, v, at, all) => (keepKV(k, v, at, all) ? m : (masked++, `${k}${q}[secret removed]${q}`)));
 }
 const DECL = {
   js: /^\s*(export\s+(default\s+)?)?(async\s+)?(function\*?|class|interface|type|enum|const|let)\s+[\w$]+|^\s*export\s+\{|^\s*(public|private|protected|static|async|get|set)?\s*[\w$]+\s*\([^)]*\)\s*[:{]/,
@@ -854,10 +906,17 @@ const DECL = {
   rs: /^\s*(pub(\([\w:\s]+\))?\s+)?((async|const|unsafe)\s+)*(fn|struct|enum|trait|impl|mod|type|static|const|macro_rules!)\b/,
   cpp: /^\s*(#\s*define\s+\w+|(template\s*<.*>\s*)?(class|struct|union|namespace|enum(\s+class)?|using)\s+\w+|[\w~][\w:*&<>, ]*\([^)]*\)\s*(const\s*)?[{;:])/,
   go: /^(func|type|var|const)\b/,
+  rb: RUBY_DECL,
 };
 function outline(f, text) {
-  const re = DECL[langOf(f)] || DECL.js;
-  return text.split("\n").filter((l) => re.test(l) && l.trim().length > 2).slice(0, 40).map((l) => l.replace(/\s+$/, "").slice(0, 160)).join("\n");
+  const re = DECL[langOf(f)] || DECL.js, all = text.split("\n");
+  let keep = all.filter((l) => re.test(l) && l.trim().length > 2);
+  // Ruby: a small template or an initializer declares nothing, so it gives its first lines, past the comments
+  if (!keep.length && langOf(f) === "rb") {
+    const note = /\.(?:haml|slim)$/.test(f) ? /^\s*(?:-#|\/)/ : /^\s*(?:#|<%#)/; // "#menu" is an element in HAML and Slim
+    keep = all.filter((l) => l.trim() && !note.test(l));
+  }
+  return keep.slice(0, 40).map((l) => l.replace(/\s+$/, "").slice(0, 160)).join("\n");
 }
 let source = null;
 if (!args.includes("--no-source") && model.source !== false) {
@@ -892,7 +951,7 @@ fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, tpl.replace("/*__TITLE__*/", () => `${model.name} atlas`).replace("/*__DATA__*/null", () => JSON.stringify(data).replace(/</g, "\\u003c")));
 // Opt this clone in to the turn hook. The marker lives in .git, which a clone never copies, so a repo that ships its
 // own .atlas/model.json isn't recorded or rebuilt until someone here builds it on purpose. The hook's rebuilds set
-// ATLAS_HOOK and don't count.
+// ATLAS_HOOK and don't count. The opt-in is for the whole clone, with each atlas in the repo's folders.
 if (!process.env.ATLAS_HOOK) {
   const mark = git(["rev-parse", "--git-path", "atlas/enabled"])?.toString().trim();
   if (mark) try { const f = path.resolve(repo, mark); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, path.resolve(modelPath) + "\n"); } catch {}
@@ -902,6 +961,7 @@ if (source) fs.writeFileSync(path.join(path.dirname(out), "source.json"), JSON.s
 else fs.rmSync(path.join(path.dirname(out), "source.json"), { force: true });
 fs.writeFileSync(path.join(path.dirname(out), "index.json"), JSON.stringify(Object.fromEntries([...owner].sort()), null, 0));
 const bare = [...owner.keys()].filter((f) => !nodes.get(fid(f)).summary);
+const stock = [...owner.keys()].filter((f) => langOf(f) === "rb" && nodes.get(fid(f)).summary && !noteFor(f) && ruby.stockLine(f)); // Rails: "Model for the users table"
 const langs = {};
 for (const f of files) {
   const lang = langOf(f) || "other";
@@ -909,12 +969,13 @@ for (const f of files) {
 }
 console.log(`${files.length} files (${tables.size ? tables.size + " tables, " : ""}${Object.entries(langs).map(([k, v]) => `${v} ${k}`).join(", ")}), ${owner.size} placed, ${unowned.length} unplaced, ${data.edges.length} edges -> ${out}`);
 if (unowned.length) console.log("unplaced:\n  " + unowned.join("\n  "));
+const deg = new Map(); for (const e of data.edges) for (const x of [e.s, e.t]) deg.set(x, (deg.get(x) || 0) + e.w);
+for (const l of [bare, stock]) l.sort((a, b) => (deg.get(fid(b)) || 0) - (deg.get(fid(a)) || 0) || a.localeCompare(b));
 if (bare.length) { // a big repo has thousands: there, only the 40 most connected (SKILL.md: write all of them under ~150 files)
-  const deg = new Map(); for (const e of data.edges) for (const x of [e.s, e.t]) deg.set(x, (deg.get(x) || 0) + e.w);
-  bare.sort((a, b) => (deg.get(fid(b)) || 0) - (deg.get(fid(a)) || 0) || a.localeCompare(b));
   const shown = owner.size > 150 ? bare.slice(0, 40) : bare;
   console.log(`no summary (add to "notes"): ${bare.length}${shown.length < bare.length ? `, the ${shown.length} most connected:` : ""}\n  ` + shown.join("\n  "));
 }
+if (stock.length) console.log(`only a line from conventions (a note replaces it): ${stock.length}${stock.length > 40 ? ", the 40 most connected:" : ""}\n  ` + stock.slice(0, 40).map((f) => `${f}: ${nodes.get(fid(f)).summary}`).join("\n  "));
 if (warnings.length) console.log("warnings:\n  " + warnings.join("\n  "));
 if (history) { const ch = history.commits; console.log(`history: ${ch.length} commits${ch.length ? ` (${ch[0].d.slice(0, 10)} → ${ch[ch.length - 1].d.slice(0, 10)})` : ""}, ${ch.reduce((a, c) => a + c.files.length, 0)} file changes on the map, ${ch.reduce((a, c) => a + c.edges.add.length + c.edges.del.length, 0)} arrow changes, ${history.turns.length} agent turns, diffs ${history.diffs ? Math.round(fs.statSync(path.join(path.dirname(out), "diffs.json")).size / 1024) + " KB" : "off"}`); }
 console.log(source ? `source for Ask: ${source.full} files in full, ${source.outl} as outlines${source.left ? `, ${source.left} left out (over --source-kb)` : ""}, ${source.kb} KB${masked ? `, ${masked} secret-looking values masked` : ""}` : "source for Ask: off");
