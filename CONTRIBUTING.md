@@ -17,7 +17,8 @@ Thanks for helping. Atlas is a side project with one maintainer, so replies can 
 - **Node built-ins only.** No dependencies, no build step, no framework in the page.
 - Each language's import reader lives in `build.mjs` (`jsImports`, `jvmImports`, `pyImports`, …) and returns
   `{ local: [files], external: [names] }`. A new language is a reader, an entry in `LANG` and `importsOf`, an outline
-  pattern in `DECL`, and a test.
+  pattern in `DECL`, and a test. Ruby and Rails are the exception: their reader is in `skills/atlas/ruby.mjs`, and
+  `build.mjs` calls it.
 
 ## Pull requests
 

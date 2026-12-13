@@ -11,21 +11,22 @@ box in place, arrows attach to the deepest open box, and arrows leaving an open 
 its border. Hovering shows one line. Your job is the **meaning**. The builder works out the **facts**.
 
 Files in this skill's folder (the base directory shown when this skill loads):
-- `build.mjs`: scans the repo (JS/TS, Java/Kotlin, Python, C/C++, Go, Rust, and Apex classes/triggers and Lightning Web
-  Components for Salesforce DX), places every file in your groups, derives arrows
+- `build.mjs`: scans the repo (JS/TS, Java/Kotlin, Python, Ruby and Rails, C/C++, Go, Rust, and Apex classes/triggers
+  and Lightning Web Components for Salesforce DX), places every file in your groups, derives arrows
   from real imports, detects outside services, and writes `atlas.html` + `index.json` beside the model.
+- `ruby.mjs`: reads Ruby and Rails for `build.mjs` (see **Ruby on Rails** below).
 - `viewer.html`: the page. **Don't restyle or edit it** for a single repo.
 - `examples/shelf.json`: a complete model of a made-up Next.js app (website, admin, server, database,
   outside services). Read it before writing your first model.
 
 ## Steps
 
-1. **Find the repo** (argument, or the current directory). If `<repo>/.atlas/model.json` exists and groups by
-   meaning, this is a refresh: skip to step 4, then fix what the build reports (new files unplaced, groups now
-   empty). If its groups only copy folder names or have no summaries, keep its excludes and do step 3 again.
-2. **Survey, quickly.** List the folders with file counts, read the dependency manifest (package.json,
-   build.gradle, pom.xml, pyproject/requirements), find entry points, routes and scheduled jobs, and grep for
-   outside hosts (`https?://`, `wss?://`), env var names (names only, never values), and DB clients. Read file headers
+1. **Find the repo** (argument, or the current directory). If `<repo>/.atlas/model.json` exists and groups the
+   files by meaning, this is a refresh. Skip to step 4, then fix what the build reports (new files unplaced, groups
+   now empty). If its groups only copy the folder names or have no summaries, keep its excludes and do step 3 again.
+2. **Survey, quickly.** List the folders with file counts. Read the dependency manifest (package.json,
+   build.gradle, pom.xml, pyproject/requirements, Gemfile). Find the entry points, routes and scheduled jobs. Grep
+   for outside hosts (`https?://`, `wss?://`), env var names (names only, never values) and DB clients. Read file headers
    where names don't explain themselves. For a large repo, sample: you need the shape, not every line.
 3. **Write `<repo>/.atlas/model.json`** (schema below). This is the work. Get it right:
    - **Group by meaning, not by folder.** "Loan rules: who can borrow what" beats "lib/". A group can
@@ -42,12 +43,17 @@ Files in this skill's folder (the base directory shown when this skill loads):
    - **Quiet:** mark a utility hub that everything imports (`shared`, `utils`) `"quiet": true` so it doesn't
      tangle the map.
    - **Tables:** mark the datastore `"tables": true`. The builder reads Drizzle, JPA `@Entity`, SQL
-     `CREATE TABLE` (also pg_dump and mysqldump files) and Prisma, puts each table inside it (with columns, PK/FK and foreign-key arrows), and
-     links the code that uses each table. If the datastore also owns files, they move into a "Schema code" box.
+     `CREATE TABLE` (also pg_dump and mysqldump files), Prisma and Rails schemas. It puts each table inside the
+     datastore (with columns, PK/FK and foreign-key arrows) and links the code that uses each table. If the
+     datastore also owns files, they move into a "Schema code" box. To split the tables, give a
+     datastore a list of table names or globs (`"tables": ["chat_*", "invoices"]`), schema-file globs or database
+     names. A table name wins over a file, and a file over a database. One datastore with `true` takes the others.
    - **Notes:** a ≤10-word line for each file that has no opening comment (the build lists them).
      The build takes a file's summary from an `@description` / `@file` / `@fileoverview` tag first, else its opening
      comment, skipping legal banners (copyright, confidential, licence text) and tool directives (`eslint-disable`…).
      If a project-specific header still shows up as summaries, set `"summaryIgnore"` to a regex that matches it.
+     A Rails file can have a line from conventions ("Model for the users table"). The build lists the most connected
+     of these files too, because a note tells more.
      Write all of them for repos under ~150 files. For bigger repos, cover the containers people will open first.
 4. **Build and check:**
    ```
@@ -78,8 +84,8 @@ light up what changed, see arrows that appeared or went away, and open just the 
 Publish `diffs.json` together with the page. **Code for Ask:** the build also writes `source.json` (each file's code, secret-looking values masked) so
 *Ask Claude* can read the code under the box it's asked about, not just the map. Limits: about 60 KB of code per question
 (full files for the most connected, outlines of the rest); files over 100 KB go as outlines only; the whole file stops at
-3 MB (`--source-kb N`), and full files take at most half of it. In a big repo, Ask only names the least
-connected files. Anyone who can open the page can read this code: for a map you'll share without the code, build
+3 MB (`--source-kb N`). Full files use at most half of this limit. In a big repo, Ask gets only the names of the
+least connected files. Anyone who can open the page can read this code: for a map you'll share without the code, build
 with `--no-source` or set `"source": false` in the model. Files the model excludes (tests, styles) count as "off the map".
 
 **Claude turns:** the plugin's hook (`hooks/hooks.json` → `turn-hook.mjs`) records what each Claude turn changes in
@@ -88,9 +94,9 @@ cloned repo that ships its own model stays untouched until then): a snapshot of 
 stops, kept as git trees under `refs/atlas/turns/`, with the prompt in `.git/atlas/turns.jsonl` (inside `.git`, so
 never committed or pushed). The build shows them as a second, purple row above the commits, and the hook rebuilds the
 page after any turn that changed files or moved HEAD. Turns that changed nothing are skipped. Publishing still only
-happens when `/atlas` runs. An atlas can also sit in a folder of a bigger repo (a monorepo's `web/`). Then the
-history shows only the commits that change that folder, and the hook finds the nearest `.atlas/model.json`. In Pi, the package's extension (`extensions/atlas.ts`) runs the same hook, and the skill
-is `/skill:atlas`.
+happens when `/atlas` runs. An atlas can also be in a folder of a bigger repo (for example, `web/` in a monorepo).
+Then the history shows only the commits that change that folder, and the hook uses the nearest `.atlas/model.json`.
+In Pi, the package's extension (`extensions/atlas.ts`) runs the same hook, and the skill is `/skill:atlas`.
 
 **Asking Claude:** right-clicking a box offers Explain / How does it connect / What's risky / Ask a question.
 The page sends Claude the map around that box (names, summaries, file paths, connections, columns), not the
@@ -105,6 +111,7 @@ Hand-placed positions live in the viewer's browser storage. Rebuilding never mov
 ```jsonc
 {
   "name": "Shelf",
+  "repo": "..",                        // optional: the repo, from this file. Set it if the model is not in <repo>/.atlas/
   "framework": "next",                 // optional: Next.js route summaries and client /api calls
   "exclude": ["test/**", "scripts/**"], // globs; node_modules, build, dist, target… are always skipped
   "includeRoots": ["include", "src"],  // optional, C/C++: where <angle> includes are looked up
@@ -129,10 +136,11 @@ Hand-placed positions live in the viewer's browser storage. Rebuilding never mov
         "detect": { "packages": ["@ai-sdk/*"], "hosts": "api\\.openai\\.com", "text": "regex", "label": "API" } }
     ]}
   ]},
-  "links":  [{ "from": "members", "to": "web", "label": "HTTPS" },            // ids or repo paths ("to" may be a glob;
+  "links":  [{ "from": "members", "to": "web", "label": "HTTPS" },            // ids or repo paths ("to" can be a glob;
                                                                              // each match gets "weight", default 10)
              { "from": "ext-stripe", "to": "app/api/stripe/route.ts", "label": "webhook" }],
-  "labels": [{ "from": "app/**", "to": "db/**", "label": "SQL" },              // first matching rule names the arrow
+  "labels": [{ "from": "app/**", "to": "db/**", "label": "SQL" },              // the first rule that matches names the
+                                                                             // arrow (a builder label such as routes wins)
              { "from": "app/**", "to": "lib/**", "contains": "use server", "label": "actions" }],
   "notes":  { "Services/UserService.java": "Google sign-in, new users, streaks." } // keys match the end of a path
 }
@@ -145,9 +153,8 @@ page. For a page that will be published or shared, set `"editorUrl": ""`: the bu
 Kinds: `world` (the canvas), `actor`, `system`, `container`, `group`, `datastore`, `outside`, `external`. A box
 with no `kind` directly under the world is a `container`. Anywhere else it is a `group`, so give the containers
 inside a `system` their kind. Files are added automatically. In globs, `*` stays inside one folder and `**/` is any
-number of whole folders: `app/**/tag*` takes `app/models/tag.ts`, but not `app/jobs/fix_staged_users.ts`.
-Java/Kotlin package globs use dots:
-`"packages": ["software.amazon.awssdk.*"]`. Go
+number of whole folders: `app/**/tag*` takes `app/models/tag.ts`, but not `app/jobs/retag_posts.ts`. Java/Kotlin
+package globs use dots: `"packages": ["software.amazon.awssdk.*"]`. Go
 package globs are full module paths: `"packages": ["github.com/aws/aws-sdk-go-v2/**"]`. A datastore with no files of its own can use `detect` (for example
 `"text": "JpaRepository<"`).
 
@@ -175,5 +182,30 @@ Apex namespace. A class links to the classes in its own namespace whose names it
 `@salesforce/apex/…` imports become arrows to the component or Apex class. Good `exclude` entries:
 `"**/staticresources/**"`, `"**/__tests__/**"`, `"**/*Test.cls"`. Named Credentials are outside services:
 `"detect": { "text": "callout:MyCredential" }`.
+
+**Ruby on Rails:** Rails code names a class and does not import it. Thus the arrows come from constant names, which
+the builder resolves as Ruby does, and from `require`. Rails conventions add arrows with these labels:
+- `routes` (routes to controllers), `renders` (to templates, layouts and partials), `helpers` (to view helpers).
+- `stimulus` (markup to Stimulus controllers), `loads` (a layout to its entry script), `subscribes` (JS or
+  `turbo_stream_from` with `channel:` to an Action Cable channel). Bare JS imports resolve through `config/importmap.rb`.
+- `enqueues` (to jobs), `emails` (to mailers), `authorizes` (Pundit), `maps`, `stores` and `SQL` (code to tables).
+
+*Groups:* group by feature, not by Rails folder. The containers are the areas of the app (Posts, Accounts, Admin). A
+"Posts" group takes `app/controllers/posts_controller.rb`, `app/views/posts/**`, `app/models/post.rb`,
+`app/helpers/posts_helper.rb`, and the jobs and Stimulus controllers of posts. Put the classes that all files name
+(`ApplicationController`, `ApplicationRecord`, `ApplicationJob`, `Current`) in one quiet "Base classes" group. Add
+`ApplicationHelper` and the concerns that most features include. Put `config/**`, the layouts and the entry scripts in
+an "App setup" group. Give each engine (`engines/*`) its own group. Good `exclude` entries: `"**/spec/**"`,
+`"**/test/**"`, `"**/db/*migrate/**"`, `"public/**"`, `"app/assets/builds/**"`.
+
+*Tables:* they come from `db/schema.rb` or `db/structure.sql`, annotate comments, or the migrations. The builder reads
+these even when the model excludes `db/`. If `config/database.yml` has `queue`, `cache` or `cable` databases, give each
+one a datastore (`"tables": ["queue"]`). Rails code does not name their tables, so add a `detect`:
+`{ "text": "perform_later", "label": "enqueues" }` for the queue, `{ "text": "Rails\\.cache", "label": "caches" }` for
+the cache, and `{ "text": "turbo_stream_from|broadcasts?_", "label": "streams" }` for the cable.
+
+*What code cannot show:* add `links` from the scheduler (an actor) to the jobs in `config/recurring.yml`,
+`config/sidekiq.yml` or `config/schedule.rb`. Add `links` from the services that call your webhooks. Rails code seldom
+requires its gems, so `packages` also matches constants: `"Aws::S3"` matches `Aws::S3::Client`.
 
 **Secrets:** never put a secret value in the model or notes. Name env vars by key only, if at all.
